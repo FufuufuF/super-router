@@ -1,0 +1,5 @@
+- insert:
+    - id: dsh-superagent
+      name: dsh-superagent
+      # Configure stateDir in your profile; /superagent enable binds the current session.
+      # Optional workspace + routerSessionId retain the legacy preconfigured Router.
