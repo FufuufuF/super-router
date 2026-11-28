@@ -7,7 +7,7 @@ import {
   renameSync,
   readFileSync,
 } from 'node:fs'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 
@@ -54,3 +54,10 @@ export function readManifest(path: string): Manifest | undefined {
   }
 }
 export const Control = z.object({ endpoint: z.string().url(), token: z.string() })
+
+/** Generation one keeps its legacy location; staged successors never overwrite it. */
+export function manifestPath(stateDir: string, workerId: string, generation: number): string {
+  return generation === 1
+    ? join(stateDir, 'workers', workerId, 'manifest.json')
+    : join(stateDir, 'workers', workerId, 'generations', String(generation), 'manifest.json')
+}

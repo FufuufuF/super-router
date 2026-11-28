@@ -48,5 +48,10 @@ export class FakeCodex implements CodexAdapter {
   async interrupt(worker: Worker) {
     this.interrupted.push(worker.id)
   }
+  async retire() {}
+  async latestTurnId(worker: Worker) {
+    const message = this.sent.filter((m) => m.workerId === worker.id).at(-1)
+    return message ? (this.receipts.get(message.id)?.turnId ?? `turn:${message.id}`) : undefined
+  }
   async close() {}
 }

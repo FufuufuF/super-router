@@ -109,7 +109,7 @@ export function installTools(agent: Agent, runtime: Runtime): () => void {
     )
     register(
       'superagent_retry_effect',
-      'After fixing the reported cause, retry a failed launch, Router notification or interruption. Unknown launch outcomes cannot be retried. Message sends use resolve_delivery.',
+      'After fixing the reported cause, retry a failed launch, Router notification, interruption, session rotation or old-process retirement. Unknown native creation outcomes cannot be retried. Message sends use resolve_delivery.',
       z.object({ effectId: z.string() }).strict(),
       (args) => runtime.engine.retryEffect(args.effectId),
     )

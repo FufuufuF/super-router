@@ -126,13 +126,16 @@ test('cancel during an in-flight send cancels queued work and interrupts after r
   const pending = new Promise<void>((resolve) => {
     release = resolve
   })
+  const started = Promise.withResolvers<void>()
   codex.sendHook = async () => {
+    started.resolve()
     await pending
     return { turnId: 'in-flight' }
   }
   const assignment = engine.assign(assignmentInput(worker.id))
   const extra = engine.send({ key: 'extra', workerId: worker.id, content: 'Extra' })
   dispatcher.kick()
+  await started.promise
   engine.cancel(worker.id, 'cancel')
   release()
   await dispatcher.settle()
@@ -153,14 +156,17 @@ test('busy rejection arriving after cancellation never requeues the cancelled se
   const worker = engine.create(workerInput())
   await dispatcher.settle()
   let release!: () => void
+  const started = Promise.withResolvers<void>()
   codex.sendHook = async () => {
     await new Promise<void>((resolve) => {
       release = resolve
+      started.resolve()
     })
     throw new DeliveryError('busy', 'human turn')
   }
   const message = engine.send({ key: 'send', workerId: worker.id, content: 'Work' })
   dispatcher.kick()
+  await started.promise
   engine.cancel(worker.id, 'cancel')
   release()
   await dispatcher.settle()

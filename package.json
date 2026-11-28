@@ -40,7 +40,8 @@
     "format:check": "prettier --check \"{src,tests,scripts}/**/*.ts\" \"*.json\" \".vscode/*.json\"",
     "check": "npm run format:check && npm run typecheck && npm test && npm run build",
     "smoke:codex": "node --import tsx scripts/smoke-codex.ts",
-    "patch:dsh-ui": "node --import tsx scripts/patch-dsh-command-ui.ts"
+    "patch:dsh-ui": "node --import tsx scripts/patch-dsh-command-ui.ts",
+    "smoke:rotation": "node --import tsx scripts/smoke-rotation.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",

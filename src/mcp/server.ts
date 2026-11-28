@@ -4,6 +4,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { z } from 'zod'
 import { Engine, FeedbackInput } from '../core/engine.ts'
+import { HandoffInput } from '../core/rotation.ts'
 
 export interface LocalServerOptions {
   port: number
@@ -149,6 +150,34 @@ export class LocalServer {
             isError: true,
             content: [
               { type: 'text', text: error instanceof Error ? error.message : 'Feedback rejected' },
+            ],
+          }
+        }
+      },
+    )
+    mcp.registerTool(
+      'worker_handoff',
+      {
+        description:
+          'Submit a private runtime-requested session handoff. Does not finish the assignment or notify the Router. Only use with the rotationId provided by the runtime; reuse key on retry.',
+        inputSchema: HandoffInput,
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      async (args) => {
+        try {
+          const receipt = this.engine.rotations.handoff(credential, args)
+          this.options.kick()
+          return { content: [{ type: 'text', text: JSON.stringify(receipt) }] }
+        } catch (error) {
+          return {
+            isError: true,
+            content: [
+              { type: 'text', text: error instanceof Error ? error.message : 'Handoff rejected' },
             ],
           }
         }

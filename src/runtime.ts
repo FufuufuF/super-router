@@ -18,6 +18,9 @@ export const RuntimeConfig = z
     routerSessionId: z.string().min(1),
     codexBinary: z.string().default('codex'),
     codexVersion: z.string().default('0.172.0'),
+    autoRotate: z.boolean().default(true),
+    rotationThreshold: z.number().min(0.1).max(0.95).default(0.75),
+    rotationReserveTokens: z.number().int().min(0).default(16_000),
     mcpPort: z.number().int().min(0).max(65535).default(0),
     pollMs: z.number().int().min(50).default(1000),
     retryMs: z.number().int().min(50).default(2000),
@@ -72,10 +75,19 @@ export class Runtime {
       },
     })
     this.store = new Store(join(config.stateDir, 'state.sqlite'))
-    this.engine = new Engine(this.store, {
-      id: config.routerSessionId,
-      workspace: config.workspace,
-    })
+    this.engine = new Engine(
+      this.store,
+      {
+        id: config.routerSessionId,
+        workspace: config.workspace,
+      },
+      Date.now,
+      {
+        enabled: config.autoRotate,
+        threshold: config.rotationThreshold,
+        reserveTokens: config.rotationReserveTokens,
+      },
+    )
     const port = this.store.meta<number>('mcpPort') ?? config.mcpPort
     if (config.mcpPort && config.mcpPort !== port)
       throw new Error('Changing the saved MCP port would invalidate running workers')

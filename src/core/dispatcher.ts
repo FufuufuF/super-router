@@ -1,4 +1,5 @@
 import { Engine } from './engine.ts'
+import { dispatchRotation } from './dispatch-rotation.ts'
 import {
   DeliveryError,
   type CodexAdapter,
@@ -61,10 +62,17 @@ export class Dispatcher {
     const effects = this.engine.store.list('effect')
     const lanes = new Set<string>()
     // Cancellation must reach the native turn even when an earlier delivery is uncertain.
-    const ordered = [
-      ...effects.filter((e) => e.kind === 'interrupt'),
-      ...effects.filter((e) => e.kind !== 'interrupt'),
-    ]
+    const priority = (e: Effect) =>
+      e.kind === 'interrupt'
+        ? 0
+        : e.kind === 'retire'
+          ? 0.5
+          : e.kind === 'send' && this.engine.store.require('message', e.targetId).internal
+            ? 1
+            : e.kind === 'rotate'
+              ? 2
+              : 3
+    const ordered = [...effects].sort((a, b) => priority(a) - priority(b))
     for (const effect of ordered) {
       if (['done', 'cancelled'].includes(effect.status)) continue
       const lane = this.lane(effect)
@@ -78,6 +86,20 @@ export class Dispatcher {
       )
         continue
       const worker = this.engine.worker(effect.workerId)
+      if (
+        effect.kind === 'rotate' &&
+        (worker.paused ||
+          !worker.sessionId ||
+          worker.status === 'running' ||
+          worker.status === 'approval')
+      )
+        continue
+      if (
+        effect.kind === 'send' &&
+        worker.rotationId &&
+        !this.engine.store.require('message', effect.targetId).internal
+      )
+        continue
       if (
         effect.kind === 'send' &&
         (worker.paused ||
@@ -193,9 +215,28 @@ export class Dispatcher {
           store.put('worker', current)
           this.done(initial)
         })
+      } else if (initial.kind === 'retire') {
+        await this.codex.retire(store.require('session', initial.targetId))
+        store.atomic(() => this.done(initial))
+      } else if (initial.kind === 'rotate') {
+        await dispatchRotation(this.engine, this.codex, initial)
+        const current = store.require('effect', initial.id)
+        if (current.status === 'running') {
+          current.status = 'pending'
+          current.attempts = 0
+          current.availableAt = Date.now() + this.options.pollMs
+          store.put('effect', current)
+        }
       } else if (initial.kind === 'send') {
         const message = store.require('message', initial.targetId)
-        const receipt = await this.codex.send(worker, message)
+        const state = await this.codex.inspect(worker)
+        this.engine.native({ workerId: worker.id, generation: worker.generation, ...state })
+        const current = this.engine.worker(worker.id)
+        if (current.paused || store.require('effect', initial.id).cancellationRequested)
+          throw new DeliveryError('busy', 'Automatic delivery was paused or cancelled')
+        if (!message.internal && !this.engine.beforeDelivery(worker.id, message.content))
+          throw new DeliveryError('busy', 'Session rotation must finish before delivery')
+        const receipt = await this.codex.send(current, message)
         this.delivered(initial, receipt.turnId)
       } else if (initial.kind === 'notify') {
         await this.inbox.send(this.engine.router, store.require('message', initial.targetId))
@@ -226,7 +267,11 @@ export class Dispatcher {
             : 'retry'
       store.atomic(() => {
         const effect = store.require('effect', initial.id)
-        effect.error = this.reason(error)
+        if (effect.status === 'cancelled' || effect.status === 'done') return
+        effect.error =
+          effect.kind === 'send' && store.require('message', effect.targetId).internal
+            ? `Private runtime message delivery: ${kind}; inspect its native history before resolving or retrying`
+            : this.reason(error)
         if (kind === 'busy') effect.attempts--
         effect.status =
           kind === 'uncertain'
@@ -258,6 +303,13 @@ export class Dispatcher {
           `effect/${effect.status}`,
           `${effect.kind}: ${effect.error}`,
         )
+        if (
+          (effect.kind === 'rotate' ||
+            effect.kind === 'retire' ||
+            (effect.kind === 'send' && store.require('message', effect.targetId).internal)) &&
+          ['failed', 'uncertain'].includes(effect.status)
+        )
+          this.engine.rotationProblem(effect.workerId, effect.id)
         if (effect.kind === 'launch') {
           const worker = this.engine.worker(effect.workerId)
           worker.status = effect.status === 'pending' ? 'initializing' : 'error'

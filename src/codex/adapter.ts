@@ -1,6 +1,6 @@
 import { spawn, execFileSync } from 'node:child_process'
 import { mkdirSync, openSync, closeSync, writeFileSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createHash, randomBytes } from 'node:crypto'
 import { createServer } from 'node:net'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -8,13 +8,15 @@ import { z } from 'zod'
 import {
   DeliveryError,
   type CodexAdapter,
+  type ContextUsage,
   type Credential,
   type Message,
   type NativeEvent,
   type NativeState,
+  type SessionBinding,
   type Worker,
 } from '../core/types.ts'
-import { readManifest, savePrivate, type Manifest } from './files.ts'
+import { readManifest, savePrivate, manifestPath, type Manifest } from './files.ts'
 import { RpcClient, RpcError } from './rpc.ts'
 
 const Turn = z.object({
@@ -33,6 +35,13 @@ const Turn = z.object({
         .passthrough(),
     )
     .default([]),
+})
+const TokenUsageNotification = z.object({
+  threadId: z.string(),
+  tokenUsage: z.object({
+    last: z.object({ totalTokens: z.number().int().nonnegative() }),
+    modelContextWindow: z.number().int().positive().nullish(),
+  }),
 })
 const Thread = z.object({
   id: z.string(),
@@ -58,22 +67,26 @@ export interface AdapterOptions {
 }
 type Connection = { client: RpcClient; manifest: Manifest }
 const marker = (message: Message) => `[dsh-message:${message.id}]`
-export const workerInstructions = `You are a persistent Codex Worker managed by DSH Superagent. Work on the current assignment; do not create subordinate workers. Use the dsh_worker MCP tool worker_feedback to report progress, questions, blockers, and final results. Include the assignment ID from the assignment message while that assignment is active. After a result report, omit assignmentId for further discussion until a new assignment arrives. Reuse the same idempotency key when retrying the same report. A result report ends the assignment; an ordinary reply or turn ending does not. Direct human discussion remains in this native thread; report only necessary conclusions. Feedback acknowledgement means persisted, not read or answered by the Router. Router responses arrive later as native messages.`
+export const workerInstructions = `You are a persistent Codex Worker managed by DSH Superagent. Work on the current assignment; do not create subordinate workers. Use the dsh_worker MCP tool worker_feedback to report progress, questions, blockers, and final results. Include the assignment ID from the assignment message while that assignment is active. After a result report, omit assignmentId for further discussion until a new assignment arrives. Reuse the same idempotency key when retrying the same report. A result report ends the assignment; an ordinary reply or turn ending does not. Direct human discussion remains in this native thread; report only necessary conclusions. Feedback acknowledgement means persisted, not read or answered by the Router. Router responses arrive later as native messages. When the runtime requests context rotation, use worker_handoff with its rotation ID to submit a private summary, then end the turn. This is not an assignment result; never send the handoff through worker_feedback.`
 
-/** One independently managed, authenticated app-server process per Worker. */
+/** One authenticated app-server per generation; superseded processes are retired after binding. */
 export class NativeCodexAdapter implements CodexAdapter {
   private readonly connections = new Map<string, Connection>()
   private readonly credentials = new Map<string, Credential>()
+  private readonly contexts = new Map<string, ContextUsage>()
   constructor(
     private readonly options: AdapterOptions,
     private readonly onEvent: (event: NativeEvent) => void,
   ) {}
   private path(worker: Worker): string {
-    return join(this.options.stateDir, 'workers', worker.id, 'manifest.json')
+    return manifestPath(this.options.stateDir, worker.id, worker.generation)
+  }
+  private key(worker: Worker): string {
+    return `${worker.id}:${worker.generation}`
   }
   async ensure(worker: Worker, credential: Credential) {
-    this.credentials.set(worker.id, credential)
-    const existing = this.connections.get(worker.id)
+    this.credentials.set(this.key(worker), credential)
+    const existing = this.connections.get(this.key(worker))
     if (existing?.client.alive) return this.binding(worker, existing.manifest)
     if (!statSync(worker.config.cwd).isDirectory())
       throw new DeliveryError('fatal', 'Worker cwd is not a directory')
@@ -134,7 +147,7 @@ export class NativeCodexAdapter implements CodexAdapter {
           binary: this.options.binary,
         }
       manifest.endpoint = `ws://127.0.0.1:${await freePort()}`
-      const dir = join(this.options.stateDir, 'workers', worker.id)
+      const dir = dirname(this.path(worker))
       mkdirSync(dir, { recursive: true, mode: 0o700 })
       const tokenFile = join(dir, 'native-token')
       writeFileSync(tokenFile, manifest.token, { mode: 0o600 })
@@ -205,8 +218,11 @@ export class NativeCodexAdapter implements CodexAdapter {
         url: this.options.mcpUrl,
         bearer_token_env_var: 'DSH_WORKER_TOKEN',
         required: true,
-        enabled_tools: ['worker_feedback'],
-        tools: { worker_feedback: { approval_mode: 'approve' } },
+        enabled_tools: ['worker_feedback', 'worker_handoff'],
+        tools: {
+          worker_feedback: { approval_mode: 'approve' },
+          worker_handoff: { approval_mode: 'approve' },
+        },
       }
       const plugins = Object.fromEntries(
         Object.keys(effective.plugins ?? {}).map((name) => [name, { enabled: false }]),
@@ -290,7 +306,7 @@ export class NativeCodexAdapter implements CodexAdapter {
         manifest.registered = true
         savePrivate(this.path(worker), manifest)
       }
-      this.connections.set(worker.id, { client, manifest })
+      this.connections.set(this.key(worker), { client, manifest })
       return this.binding(worker, manifest)
     } catch (error) {
       client.close()
@@ -314,6 +330,22 @@ export class NativeCodexAdapter implements CodexAdapter {
       manifest.token,
       this.options.rpcTimeoutMs,
       (method, raw, request) => {
+        if (method === 'thread/tokenUsage/updated') {
+          const parsed = TokenUsageNotification.safeParse(raw)
+          if (
+            !parsed.success ||
+            parsed.data.threadId !== manifest.threadId ||
+            !parsed.data.tokenUsage.modelContextWindow
+          )
+            return
+          const context = {
+            usedTokens: parsed.data.tokenUsage.last.totalTokens,
+            contextWindow: parsed.data.tokenUsage.modelContextWindow,
+          }
+          this.contexts.set(this.key(worker), context)
+          this.onEvent({ workerId: worker.id, generation: worker.generation, context })
+          return
+        }
         const parsed = Event.safeParse(raw)
         if (!parsed.success) return
         const params = parsed.data
@@ -350,12 +382,12 @@ export class NativeCodexAdapter implements CodexAdapter {
     )
   }
   private async connection(worker: Worker): Promise<Connection> {
-    let connection = this.connections.get(worker.id)
+    let connection = this.connections.get(this.key(worker))
     if (!connection?.client.alive) {
-      const credential = this.credentials.get(worker.id)
+      const credential = this.credentials.get(this.key(worker))
       if (!credential) throw new DeliveryError('retry', 'Native session has not been recovered')
       await this.ensure(worker, credential)
-      connection = this.connections.get(worker.id)
+      connection = this.connections.get(this.key(worker))
     }
     if (!connection) throw new DeliveryError('retry', 'Native session is not connected')
     return connection
@@ -365,7 +397,7 @@ export class NativeCodexAdapter implements CodexAdapter {
     const { thread } = ThreadResponse.parse(
       await client.call('thread/read', { threadId: manifest.threadId, includeTurns: false }),
     )
-    return state(thread.status)
+    return { ...state(thread.status), context: this.contexts.get(this.key(worker)) }
   }
   async send(worker: Worker, message: Message): Promise<{ turnId: string }> {
     const { client, manifest } = await this.connection(worker)
@@ -438,6 +470,62 @@ export class NativeCodexAdapter implements CodexAdapter {
         throw new DeliveryError('retry', 'Waiting for interrupted native turn to finish')
     } else if ((await this.inspect(worker)).status !== 'idle')
       throw new DeliveryError('retry', 'Native turn cannot yet be confirmed stopped')
+  }
+  async latestTurnId(worker: Worker): Promise<string | undefined> {
+    const { client, manifest } = await this.connection(worker)
+    const page = TurnsResponse.parse(
+      await client.call('thread/turns/list', {
+        threadId: manifest.threadId,
+        limit: 1,
+        sortDirection: 'desc',
+        itemsView: 'notLoaded',
+      }),
+    )
+    return page.data[0]?.id
+  }
+  async retire(session: SessionBinding): Promise<void> {
+    const manifest = readManifest(
+      manifestPath(this.options.stateDir, session.workerId, session.generation),
+    )
+    if (!manifest || manifest.threadId !== session.threadId)
+      throw new DeliveryError('fatal', 'Superseded native manifest does not match its session')
+    const key = `${session.workerId}:${session.generation}`
+    if (!manifest.pid || !alive(manifest.pid)) {
+      this.connections.get(key)?.client.close()
+      this.connections.delete(key)
+      return
+    }
+    // Authenticate to the managed endpoint before using its recorded PID. An unreachable
+    // live process is never killed based on a possibly stale PID alone.
+    const client = await RpcClient.connect(
+      manifest.endpoint,
+      manifest.token,
+      this.options.rpcTimeoutMs,
+    )
+    try {
+      const { thread } = ThreadResponse.parse(
+        await client.call('thread/read', { threadId: manifest.threadId, includeTurns: false }),
+      )
+      if (state(thread.status).status !== 'idle')
+        throw new DeliveryError(
+          'busy',
+          'Old Thread is active; finish its native discussion before continuing',
+        )
+      this.connections.get(key)?.client.close()
+      this.connections.delete(key)
+      process.kill(manifest.pid, 'SIGTERM')
+      for (let attempt = 0; attempt < 40; attempt++) {
+        if (!alive(manifest.pid)) {
+          this.credentials.delete(key)
+          this.contexts.delete(key)
+          return
+        }
+        await delay(50)
+      }
+      throw new DeliveryError('retry', 'Waiting for superseded Codex process to exit')
+    } finally {
+      client.close()
+    }
   }
   async close(): Promise<void> {
     for (const connection of this.connections.values()) connection.client.close()

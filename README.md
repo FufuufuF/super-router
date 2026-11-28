@@ -2,7 +2,7 @@
 
 DeepSeek Harness 的本地 Agent 协作插件：Router 在 DSH 中分派工作，Worker 使用持久化的 Codex 会话，用户可打开 Worker 终端直接讨论。
 
-首版已实现持久化派工、原生 Codex 会话、MCP 反馈和 Router 异步通知。自动上下文轮换、桌面管理面板和 Codex App 接入留待后续。
+已实现持久化派工、原生 Codex 会话、MCP 反馈、Router 异步通知和 Worker 自动会话轮换。Router 会话轮换、桌面管理面板和 Codex App 接入留待后续。
 
 ## 本地运行
 
@@ -110,11 +110,37 @@ Worker 通过 `dsh_worker` 的 `worker_feedback` 上报 `progress`、`question`�
 
 取消会撤销尚未投递的输入，并对已经运行的原生轮次发送中断。停止插件仅断开管理连接，保留 app-server，恢复时继续使用原会话。若旧 PID 仍存活但认证连接失败，运行时拒绝启动第二个执行器，保留错误供检查。
 
-默认权限为 `workspace-write` 和 `on-request`。每次恢复都会重新应用并核对工作目录、模型和权限；未指定模型时保存首次解析出的模型。反馈工具 `worker_feedback` 单独配置为允许调用，保证后台上报无需终端逐次确认。其他审批和交互请求保留给原生客户端，同时通知 Router 打开终端处理。
+默认权限为 `workspace-write` 和 `on-request`。每次恢复都会重新应用并核对工作目录、模型和权限；未指定模型时保存首次解析出的模型。反馈工具 `worker_feedback` 和交接工具 `worker_handoff` 单独配置为允许调用，保证后台上报无需终端逐次确认。其他审批和交互请求保留给原生客户端，同时通知 Router 打开终端处理。
 
 Worker 仅启用本插件的反馈 MCP，在线程配置中禁用继承的其他 MCP 和插件；不会修改用户的全局 Codex 配置。模型提供方配置和登录仍使用本机 Codex 环境。每个 Worker 使用独立的 MCP 凭据，反馈校验 Worker、Session 代次和 Assignment 归属；旧代次的反馈只留档。
 
 状态目录权限为 `0700`，SQLite、控制凭据和原生 manifest 为 `0600`。MCP 只监听 `127.0.0.1`，拒绝浏览器 Origin，限制请求体大小。首版保留消息和事件历史，尚未实现历史清理。
+
+## Worker 自动会话轮换
+
+默认启用。Engine 根据 Codex `thread/tokenUsage/updated` 中最近一次请求的 `last.totalTokens` 和 `modelContextWindow` 判断上下文压力，不使用累计消耗。默认在窗口的 75% 或剩余 16,000 token 时请求轮换，以先到者为准。Router 消息入队和实际投递前也会检查已知用量，并按消息的 UTF-8 字节数保守预留空间；这不是精确的 tokenizer 计算。
+
+可以在插件配置中调整：
+
+```yaml
+autoRotate: true
+rotationThreshold: 0.75
+rotationReserveTokens: 16000
+```
+
+轮换判断与状态保存在 Engine，Dispatcher 执行持久化的 `rotate`、内部 `send` 和 `retire` 操作，Codex Adapter 负责原生会话与进程。Runtime 只负责组装。Worker ID、所属 Router 和 Assignment 保持不变，Thread、SessionBinding、generation 和反馈凭据更新。
+
+运行时等当前原生轮次空闲后，直接要求旧 Thread 调用 `worker_handoff` 提交交接，然后创建新 Thread。交接正文保存在 SQLite 的 rotation 记录中，不生成 Router 通知，也不会通过 `superagent_query` 返回；内部消息的查询结果只显示标识与投递状态。交接阶段的普通 `worker_feedback` 会被拒绝，防止误把总结当成任务结果。新会话恢复原来的执行配置，收到交接后继续未完成的工作；已完成、已取消或处于 blocked 状态的任务等待后续指令。
+
+新绑定和继续执行的消息一起提交。新会话开始执行前，Dispatcher 认证并检查旧进程空闲，再关闭旧进程；原生历史和 manifest 保留。第一代继续使用原来的 `workers/<id>/manifest.json`，后继代次放在 `workers/<id>/generations/<n>/manifest.json`。CLI 的 `open` 从控制接口读取当前代次，因此原来的打开命令仍然有效；已经打开的旧终端不会自动跳转。
+
+`pause` 和官方 `open` 入口会暂停自动轮换，讨论后需要显式 `resume`。如果交接后又在旧 Thread 中产生了新轮次，运行时会重新要求交接。取消会撤销尚未完成的轮换和待投递消息。直接绕过暂停入口连接原生客户端，仍存在状态检查与用户输入之间的竞争窗口。
+
+轮换阶段、交接内容、后继凭据和内部消息均可在重启后恢复。结果不明的交接或接续消息沿用历史核对机制，不盲目重发。轮换、交接发送或旧进程退出失败时，Router 只收到简短故障通知；明确失败的非发送操作可用 `superagent_retry_effect` 重试，内部消息用 `superagent_resolve_delivery` 核对。创建 Thread 的结果不明时会保留现场，不能直接重试创建。
+
+这项能力在原生轮次之间切换，不强行中断长时间运行中的工具调用；不能保证单个超长轮次一定在上下文耗尽前结束。Codex 自身的压缩机制保持原配置。没有收到有效用量或窗口信息时不会猜测并触发轮换，重连期间使用最后持久化的用量，后续事件会更新它。交接内容由模型生成，仍可能遗漏信息；交接缺失时停止切换并报告问题。
+
+状态数据库版本升级为 2，原有记录不需要重写。旧版本程序会拒绝打开升级后的数据库，避免把新增 Effect 误当成其他操作。
 
 ## 验证
 
@@ -123,6 +149,8 @@ npm run check
 npm run smoke:codex
 # 可选：调用当前配置的真实模型，验证它通过 MCP 主动反馈。
 DSH_SMOKE_LIVE=1 npm run smoke:codex
+# 可选：调用真实模型，验证私有交接、新会话记忆与重启恢复。
+DSH_SMOKE_LIVE=1 npm run smoke:rotation
 ```
 
 `check` 包含类型检查、行为测试和构建。测试覆盖事务回滚、幂等、排队、暂停、取消竞争、发送成功但回执未落盘、旧代次反馈、HTTP MCP 身份认证、DSH Agent Loop 唤醒与通知去重，以及运行时互斥和端口恢复。会话命令测试覆盖重复启用、多个 Router 隔离、重启恢复、失败回滚、卸载竞争和旧配置兼容。
@@ -130,3 +158,5 @@ DSH_SMOKE_LIVE=1 npm run smoke:codex
 `smoke:codex` 启动真实 Codex app-server，检查第二客户端进入同一 Thread、Adapter 重连、原生进程重启后的 Thread 恢复，以及 MCP 反馈入库。默认不调用模型。测试只终止自己创建的临时进程。
 
 完整设计见 [技术方案](docs/technical-design.md)，实际验证范围见 [首版实现记录](docs/implementation-v1.md)。
+
+`smoke:rotation` 使用临时工作区和真实模型，通过模拟高用量事件触发轮换，验证原生用量事件、私有 MCP 交接、后继 Thread 的上下文记忆、旧进程退出及第二代会话重启恢复。它不连接用户的 DSH profile；测试结束只清理自己创建的进程与临时状态。

@@ -24,6 +24,8 @@ export interface Worker {
   activityAt: number
   reason?: string
   blockedReason?: string
+  context?: ContextUsage
+  rotationId?: string
 }
 export interface SessionBinding {
   id: string
@@ -57,11 +59,13 @@ export interface Message {
     'queued' | 'sending' | 'delivered' | 'uncertain' | 'failed' | 'cancelled' | 'recorded' | 'stale'
   createdAt: number
   turnId?: string
+  /** Runtime-only messages; their contents must never be returned to the Router. */
+  internal?: 'handoff' | 'continuation'
 }
 export interface Effect {
   id: string
   workerId: string
-  kind: 'launch' | 'send' | 'notify' | 'interrupt'
+  kind: 'launch' | 'send' | 'notify' | 'interrupt' | 'rotate' | 'retire'
   targetId: string
   status: 'pending' | 'running' | 'done' | 'uncertain' | 'failed' | 'cancelled'
   attempts: number
@@ -82,6 +86,23 @@ export interface Credential {
   generation: number
   token: string
 }
+export interface ContextUsage {
+  usedTokens: number
+  contextWindow: number
+}
+export interface Rotation {
+  id: string
+  workerId: string
+  fromGeneration: number
+  toGeneration: number
+  phase: 'requested' | 'handoff' | 'starting' | 'completed' | 'cancelled'
+  createdAt: number
+  handoffMessageId?: string
+  handoffKey?: string
+  handoff?: string
+  continuationMessageId?: string
+  completedAt?: number
+}
 export interface Records {
   router: RouterBinding
   worker: Worker
@@ -91,15 +112,21 @@ export interface Records {
   effect: Effect
   event: RuntimeEvent
   credential: Credential
+  rotation: Rotation
 }
 export interface NativeState {
   status: Worker['status']
   turnId?: string
   reason?: string
+  context?: ContextUsage
 }
-export interface NativeEvent extends NativeState {
+export interface NativeEvent {
   workerId: string
   generation: number
+  status?: Worker['status']
+  turnId?: string
+  reason?: string
+  context?: ContextUsage
 }
 /** Adapters must classify failures before the dispatcher chooses whether an I/O can be retried. */
 export class DeliveryError extends Error {
@@ -116,6 +143,9 @@ export interface CodexAdapter {
   send(worker: Worker, message: Message): Promise<{ turnId: string }>
   reconcile(worker: Worker, message: Message): Promise<{ turnId: string } | undefined>
   interrupt(worker: Worker): Promise<void>
+  latestTurnId(worker: Worker): Promise<string | undefined>
+  /** Stop a superseded managed process, retaining its durable Thread and manifest. */
+  retire(session: SessionBinding): Promise<void>
   close(): Promise<void>
 }
 export interface RouterInbox {

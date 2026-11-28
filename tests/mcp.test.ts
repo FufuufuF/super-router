@@ -5,6 +5,75 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { setup, workerInput, assignmentInput } from './helpers.ts'
 import { LocalServer } from '../src/mcp/server.ts'
 
+test('private handoff authenticates ownership, persists idempotently and never enters Router feedback', async (t) => {
+  const { engine, store } = setup()
+  const worker = engine.create(workerInput()),
+    other = engine.create(workerInput('other'))
+  store.put('worker', { ...worker, status: 'idle', sessionId: 'session' })
+  engine.native({
+    workerId: worker.id,
+    generation: 1,
+    context: { usedTokens: 80_000, contextWindow: 100_000 },
+  })
+  const rotationId = engine.worker(worker.id).rotationId!
+  engine.rotations.prepare(rotationId)
+  const rotation = store.require('rotation', rotationId)
+  const message = store.require('message', rotation.handoffMessageId!)
+  store.put('message', { ...message, status: 'delivered', turnId: 'native-handoff' })
+  const server = new LocalServer(engine, {
+    port: 0,
+    pause: async () => {},
+    kick: () => {},
+    view: (id) => engine.view(id),
+    report: () => {},
+  })
+  const endpoint = await server.start()
+  const clients: Client[] = []
+  t.after(async () => {
+    for (const client of clients) await client.close()
+    await server.close()
+    store.close()
+  })
+  async function clientFor(id: string) {
+    const client = new Client({ name: 'handoff-test', version: '1' })
+    clients.push(client)
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(`${endpoint}/mcp`), {
+        requestInit: {
+          headers: { Authorization: `Bearer ${store.require('credential', `${id}:1`).token}` },
+        },
+      }),
+    )
+    return client
+  }
+  const client = await clientFor(worker.id),
+    wrong = await clientFor(other.id)
+  const args = {
+    key: rotation.handoffKey!,
+    rotationId,
+    content: 'PRIVATE_ONLY: paths, constraints, next steps.',
+  }
+  assert.equal((await wrong.callTool({ name: 'worker_handoff', arguments: args })).isError, true)
+  const first = await client.callTool({ name: 'worker_handoff', arguments: args })
+  assert.ok(!first.isError)
+  assert.deepEqual(
+    (await client.callTool({ name: 'worker_handoff', arguments: args })).content,
+    first.content,
+  )
+  assert.equal(store.require('rotation', rotationId).handoff, args.content)
+  assert.equal(
+    (
+      await client.callTool({
+        name: 'worker_feedback',
+        arguments: { key: 'leak', kind: 'question', content: args.content },
+      })
+    ).isError,
+    true,
+  )
+  assert.equal(store.list('effect').filter((e) => e.kind === 'notify').length, 0)
+  assert.equal(JSON.stringify(engine.view(worker.id)).includes('PRIVATE_ONLY'), false)
+})
+
 test('real HTTP MCP roundtrip authenticates the Worker, persists feedback and rejects forged identity', async (t) => {
   const { store, engine } = setup()
   const worker = engine.create(workerInput()),
@@ -33,7 +102,7 @@ test('real HTTP MCP roundtrip authenticates the Worker, persists feedback and re
   const tools = await client.listTools()
   assert.deepEqual(
     tools.tools.map((tool) => tool.name),
-    ['worker_feedback'],
+    ['worker_feedback', 'worker_handoff'],
   )
   const args = { key: 'report', kind: 'result', content: 'Tests pass', assignmentId: assignment.id }
   const first = await client.callTool({ name: 'worker_feedback', arguments: args })

@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { spawn } from 'node:child_process'
 import { parseArgs } from 'node:util'
-import { Control, readManifest } from './codex/files.ts'
+import { z } from 'zod'
+import { Control, readManifest, manifestPath } from './codex/files.ts'
 
 /** Uses private local credentials without printing them or putting them in process arguments. */
 async function main(): Promise<void> {
@@ -39,7 +40,14 @@ async function main(): Promise<void> {
     console.log(JSON.stringify(result, null, 2))
     return
   }
-  const manifest = readManifest(join(stateDir, 'workers', values.worker!, 'manifest.json'))
+  const status = z
+    .object({
+      workers: z.array(z.object({ id: z.string(), generation: z.number().int().positive() })),
+    })
+    .parse(result)
+  const worker = status.workers.find((worker) => worker.id === values.worker)
+  if (!worker) throw new Error('Worker not found')
+  const manifest = readManifest(manifestPath(stateDir, worker.id, worker.generation))
   if (!manifest?.threadId) throw new Error('Worker session is not ready')
   console.error(
     'Automatic delivery is paused. Run dsh-superagent resume with the same arguments when you finish discussing.',

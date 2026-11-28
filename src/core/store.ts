@@ -16,11 +16,13 @@ export class Store {
       CREATE TABLE IF NOT EXISTS requests (scope TEXT NOT NULL, key TEXT NOT NULL, hash TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(scope,key));
       CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);`)
     const version = this.meta<number>('schemaVersion')
-    if (version !== undefined && version !== 1) {
+    if (version !== undefined && version !== 1 && version !== 2) {
       this.close()
       throw new Error(`Unsupported database schema: ${version}`)
     }
-    this.setMeta('schemaVersion', 1)
+    // Records are additive JSON, so v1 needs no data rewrite. Older dispatchers must
+    // refuse this database rather than interpret rotate/retire as interruption.
+    this.setMeta('schemaVersion', 2)
   }
   get<K extends keyof Records>(kind: K, id: string): Records[K] | undefined {
     const row = this.db.prepare('SELECT value FROM records WHERE kind=? AND id=?').get(kind, id)
