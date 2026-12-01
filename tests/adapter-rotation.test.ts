@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { WebSocketServer } from 'ws'
-import { NativeCodexAdapter } from '../src/codex/adapter.ts'
-import { manifestPath, readManifest, savePrivate } from '../src/codex/files.ts'
-import type { NativeEvent, Worker } from '../src/core/types.ts'
+import { NativeCodexAdapter } from '../packages/superagent/src/codex/adapter.ts'
+import { manifestPath, readManifest, savePrivate } from '../packages/superagent/src/codex/files.ts'
+import type { NativeEvent, Worker } from '../packages/superagent/src/core/types.ts'
 
 test('native generations use separate manifests/connections and last usage events, never cumulative totals', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-adapter-rotation-'))

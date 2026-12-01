@@ -6,19 +6,19 @@ DeepSeek Harness 的本地 Agent 协作插件：Router 在 DSH 中分派工作�
 
 ## 本地运行
 
-需要 Node.js 24+、DSH 0.2.1-alpha.2，以及已配置模型的 Codex CLI 0.172.0。当前原生进程与终端入口面向 macOS / Linux。
+需要 Node.js 24+、pnpm 12.14.0、DSH 0.2.1-alpha.2，以及已配置模型的 Codex CLI 0.172.0。当前原生进程与终端入口面向 macOS / Linux。
 
 首次安装，在本仓库目录执行：
 
 ```sh
 npm install -g @deepseek-ai/dsh@0.2.1-alpha.2
-npm ci
-npm run check
+pnpm install --frozen-lockfile
+pnpm check
 # DSH 0.2.1-alpha.2：让仅执行过 /superagent 的新会话显示命令回执。
-npm run patch:dsh-ui
+pnpm patch:dsh-ui
 # 创建独立 Web profile；已有 superagent profile 时跳过这一行。
 dsh superagent --from-default-profile web --dump-config > /dev/null
-dsh plugin --profile superagent add "link:$PWD"
+dsh plugin --profile superagent add "link:$PWD/apps/dsh-plugin"
 ```
 
 在 `~/.dsh/profiles/superagent/cordis.patch.yml` 中加入以下配置，将绝对路径换成自己的私有状态目录：
@@ -49,7 +49,7 @@ dsh --profile superagent
 
 命令自动读取当前会话 ID 和工作目录，注入协作指令和 7 个 `superagent_*` 工具，从下一次模型调用起生效。重复执行会复用已有绑定。需要查看当前状态时发送 `/superagent status`，或直接发送 `/superagent`；`/superagent help` 显示用法。命令由 DSH 直接执行，不会作为任务交给模型。
 
-DSH 0.2.1-alpha.2 会将仅有命令记录的新会话继续显示为欢迎页，导致命令已经成功却看不到回执。`npm run patch:dsh-ui` 为本机 DSH 安装一处针对 `/superagent` 的前端兼容修复，随后刷新网页即可。它自动定位 PATH 中的 DSH，严格核对版本和代码，备份原文件；重复运行不会重复修改。重装同版本 DSH 后可重新执行，其他版本会拒绝修改，需先确认是否仍有此问题。
+DSH 0.2.1-alpha.2 会将仅有命令记录的新会话继续显示为欢迎页，导致命令已经成功却看不到回执。`pnpm patch:dsh-ui` 为本机 DSH 安装一处针对 `/superagent` 的前端兼容修复，随后刷新网页即可。它自动定位 PATH 中的 DSH，严格核对版本和代码，备份原文件；重复运行不会重复修改。重装同版本 DSH 后可重新执行，其他版本会拒绝修改，需先确认是否仍有此问题。
 
 可以在多个会话中分别启用 Router。每个会话都有独立的状态目录、Worker 和反馈端口，绑定记录保存在 `stateDir/routers/registry.json`，重启 DSH 后自动恢复。未启用的会话不会获得协作工具。命令回执会显示该会话的状态目录，供下文 CLI 命令使用。此命令不迁移其他 Router 的 Worker。
 
@@ -61,7 +61,45 @@ Router 的模型认证与 Worker 的 Codex 认证相互独立；本机 Codex 已
 
 插件会等待正在创建或恢复的 Router，避免启动时争抢会话写入权。某个命令绑定的会话无法恢复时，会记录错误，不阻止其他 Router 启动；进入该会话执行 `/superagent status` 查看原因，排除后执行 `/superagent enable` 重试。标准 Web profile 已加载命令服务；自定义交互 profile 需加载 `@deepseek-ai/dsh-commands` 和相应的命令 UI。
 
-运行时会检查 Codex 版本；版本不匹配时报告错误，升级前需要重新验证协议。本地链接会使用本仓库构建产物，修改代码后执行 `npm run build`，再重启 DSH。
+运行时会检查 Codex 版本；版本不匹配时报告错误，升级前需要重新验证协议。本地链接会使用本仓库构建产物，修改代码后执行 `pnpm build`，再重启 DSH。
+
+## 仓库结构
+
+```text
+apps/dsh-plugin/       DSH 插件配置、模块组装、CLI 入口和 Router Skill
+packages/superagent/   派工核心、Codex 运行时、DSH 接入和 Worker MCP
+packages/database/     SQLite 连接初始化、私有文件权限和统一 PRAGMA
+scripts/               开发与冒烟验证脚本
+tests/                 跨包行为与集成测试
+```
+
+根目录负责 workspace 开发命令，插件包仍叫 `dsh-superagent`。构建按 Database → Superagent → DSH 插件的依赖顺序执行，各包产物放在自己的 `lib/`。插件保留 `dsh-superagent/core`、`dsh-superagent/codex-credentials` 和 `dsh-superagent` CLI 入口。
+
+此前通过仓库根目录安装的本地链接，需要在仓库根目录重新执行一次：
+
+```sh
+dsh plugin --profile superagent add "link:$PWD/apps/dsh-plugin"
+```
+
+然后重启 DSH。已有 `stateDir`、Router 绑定、SQLite 数据和 Worker manifest 沿用原位置，无需迁移。旧的 `node lib/cli.js` 命令改为 `node apps/dsh-plugin/lib/cli.js`；运行时返回的 `openCommand` 会指向 Superagent 包内的 CLI。
+
+本轮仅迁移已有功能，尚未建立 task 包。Database 使用 `better-sqlite3` 13.2.0，统一连接创建、私有文件权限、WAL、FULL 同步级别和 5 秒锁等待超时，返回原生数据库连接，由调用方负责关闭。Superagent 使用 Drizzle ORM 定义业务表和查询，通过同步事务的 `immediate` 模式保留原来的写锁行为，回滚与嵌套 savepoint 仍由驱动处理。稳定 Router 身份另行实现。
+
+表定义放在 `packages/superagent/src/storage/schema.ts`，迁移文件放在同包的 `migrations/`。Store 启动时校验旧库并调用官方 migrator，迁移记录使用独立的 `__superagent_migrations` 表。原有 v1、v2 数据库直接接入，业务记录和幂等回执不重写；未知版本或不完整的表结构会拒绝接入。JSON 继续以文本保存，显式编解码，以保留 JSON `null` 与 SQL NULL 的区别。
+
+修改表定义后，在根目录执行：
+
+```sh
+pnpm db:generate --name describe_change
+pnpm db:check
+pnpm check
+```
+
+提交生成的 SQL、snapshot 和 journal，审核 SQL 后再启动运行时执行迁移。不要修改已经部署过的迁移文件。初始迁移对已校验的旧表使用 `IF NOT EXISTS`，后续迁移由 Drizzle Kit 按 schema 差异生成。迁移文件随 Superagent 包一起部署。
+
+`better-sqlite3` 包含原生二进制，部署时需要匹配目标系统和 CPU 架构。本机 macOS 与 Node.js 24 的安装和运行已验证。
+
+需要把完整插件复制到仓库之外时，先执行 `pnpm build`，再使用 `pnpm --filter dsh-superagent deploy --legacy --prod /absolute/path/to/plugin`。该目录包含内部 workspace 依赖，可作为 DSH 的本地链接目标；单独打包插件的 tarball 不包含这些未发布的内部包。
 
 ## 派工和讨论
 
@@ -95,9 +133,9 @@ Router 先调用 `superagent_create_worker`，再调用 `superagent_assign`。�
 用户可复制 `superagent_query` 返回的 `openCommand`，进入同一个 Codex Thread。入口会先暂停自动投递，等正在进行的投递结束后再打开终端。讨论完成后显式恢复：
 
 ```sh
-node lib/cli.js status --state-dir /absolute/path/to/private-superagent-state
-node lib/cli.js open --state-dir /absolute/path/to/private-superagent-state --worker WORKER_ID
-node lib/cli.js resume --state-dir /absolute/path/to/private-superagent-state --worker WORKER_ID
+node apps/dsh-plugin/lib/cli.js status --state-dir /absolute/path/to/private-superagent-state
+node apps/dsh-plugin/lib/cli.js open --state-dir /absolute/path/to/private-superagent-state --worker WORKER_ID
+node apps/dsh-plugin/lib/cli.js resume --state-dir /absolute/path/to/private-superagent-state --worker WORKER_ID
 ```
 
 凭据由入口从私有文件读取并通过环境变量传给 Codex，不出现在命令或查询结果中。直接绕过该入口连接 app-server 时，Engine 与人的输入仍可能竞争；当前协议的 `turn/start` 无法提供原子的“仅空闲时发送”条件。
@@ -145,15 +183,15 @@ rotationReserveTokens: 16000
 ## 验证
 
 ```sh
-npm run check
-npm run smoke:codex
+pnpm check
+pnpm smoke:codex
 # 可选：调用当前配置的真实模型，验证它通过 MCP 主动反馈。
-DSH_SMOKE_LIVE=1 npm run smoke:codex
+DSH_SMOKE_LIVE=1 pnpm smoke:codex
 # 可选：调用真实模型，验证私有交接、新会话记忆与重启恢复。
-DSH_SMOKE_LIVE=1 npm run smoke:rotation
+DSH_SMOKE_LIVE=1 pnpm smoke:rotation
 ```
 
-`check` 包含类型检查、行为测试和构建。测试覆盖事务回滚、幂等、排队、暂停、取消竞争、发送成功但回执未落盘、旧代次反馈、HTTP MCP 身份认证、DSH Agent Loop 唤醒与通知去重，以及运行时互斥和端口恢复。会话命令测试覆盖重复启用、多个 Router 隔离、重启恢复、失败回滚、卸载竞争和旧配置兼容。
+`check` 包含格式检查、迁移记录检查、类型检查、行为测试和构建。测试覆盖事务回滚、幂等、排队、暂停、取消竞争、发送成功但回执未落盘、旧代次反馈、HTTP MCP 身份认证、DSH Agent Loop 唤醒与通知去重，以及运行时互斥和端口恢复。会话命令测试覆盖重复启用、多个 Router 隔离、重启恢复、失败回滚、卸载竞争和旧配置兼容。
 
 `smoke:codex` 启动真实 Codex app-server，检查第二客户端进入同一 Thread、Adapter 重连、原生进程重启后的 Thread 恢复，以及 MCP 反馈入库。默认不调用模型。测试只终止自己创建的临时进程。
 

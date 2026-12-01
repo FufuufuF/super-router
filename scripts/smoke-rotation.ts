@@ -4,13 +4,11 @@ import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { Runtime } from '../src/runtime.ts'
-import { readManifest } from '../src/codex/files.ts'
+import { Runtime } from '../packages/superagent/src/runtime.ts'
+import { readManifest } from '../packages/superagent/src/codex/files.ts'
 
 if (process.env.DSH_SMOKE_LIVE !== '1')
-  throw new Error(
-    'This test calls the configured model. Run DSH_SMOKE_LIVE=1 npm run smoke:rotation',
-  )
+  throw new Error('This test calls the configured model. Run DSH_SMOKE_LIVE=1 pnpm smoke:rotation')
 const dir = mkdtempSync(join(tmpdir(), 'dsh-rotation-smoke-'))
 const errors: unknown[] = []
 const notices: unknown[] = []

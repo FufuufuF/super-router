@@ -7,12 +7,12 @@ import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import { Store } from '../src/core/store.ts'
-import { Engine } from '../src/core/engine.ts'
-import { LocalServer } from '../src/mcp/server.ts'
-import { NativeCodexAdapter } from '../src/codex/adapter.ts'
-import { RpcClient } from '../src/codex/rpc.ts'
-import { readManifest } from '../src/codex/files.ts'
+import { Store } from '../packages/superagent/src/core/store.ts'
+import { Engine } from '../packages/superagent/src/core/engine.ts'
+import { LocalServer } from '../packages/superagent/src/mcp/server.ts'
+import { NativeCodexAdapter } from '../packages/superagent/src/codex/adapter.ts'
+import { RpcClient } from '../packages/superagent/src/codex/rpc.ts'
+import { readManifest } from '../packages/superagent/src/codex/files.ts'
 
 const dir = mkdtempSync(join(tmpdir(), 'dsh-codex-smoke-'))
 const store = new Store(join(dir, 'state.sqlite'))

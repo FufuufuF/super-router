@@ -3,8 +3,8 @@ import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { z } from 'zod'
-import { Engine, FeedbackInput } from '../core/engine.ts'
-import { HandoffInput } from '../core/rotation.ts'
+import type { Engine } from '../core/engine.ts'
+import { registerSuperagentTools } from './tools.ts'
 
 export interface LocalServerOptions {
   port: number
@@ -115,74 +115,11 @@ export class LocalServer {
       return
     }
     const mcp = new McpServer({ name: 'dsh-worker', version: '0.1.0' })
-    mcp.registerTool(
-      'worker_feedback',
-      {
-        description:
-          'Persist progress, a question, a blocker or an assignment result. Questions, blockers and results notify the Router asynchronously. Reuse key on retry; success means stored, not read.',
-        inputSchema: FeedbackInput,
-        annotations: {
-          readOnlyHint: false,
-          destructiveHint: false,
-          idempotentHint: true,
-          openWorldHint: false,
-        },
-      },
-      async (args) => {
-        try {
-          const message = this.engine.feedback(credential, args)
-          this.options.kick()
-          return {
-            content: [
-              {
-                type: 'text',
-                text: JSON.stringify({
-                  feedbackId: message.id,
-                  status: message.status,
-                  notification:
-                    args.kind === 'progress' || message.status === 'stale' ? 'none' : 'queued',
-                }),
-              },
-            ],
-          }
-        } catch (error) {
-          return {
-            isError: true,
-            content: [
-              { type: 'text', text: error instanceof Error ? error.message : 'Feedback rejected' },
-            ],
-          }
-        }
-      },
-    )
-    mcp.registerTool(
-      'worker_handoff',
-      {
-        description:
-          'Submit a private runtime-requested session handoff. Does not finish the assignment or notify the Router. Only use with the rotationId provided by the runtime; reuse key on retry.',
-        inputSchema: HandoffInput,
-        annotations: {
-          readOnlyHint: false,
-          destructiveHint: false,
-          idempotentHint: true,
-          openWorldHint: false,
-        },
-      },
-      async (args) => {
-        try {
-          const receipt = this.engine.rotations.handoff(credential, args)
-          this.options.kick()
-          return { content: [{ type: 'text', text: JSON.stringify(receipt) }] }
-        } catch (error) {
-          return {
-            isError: true,
-            content: [
-              { type: 'text', text: error instanceof Error ? error.message : 'Handoff rejected' },
-            ],
-          }
-        }
-      },
-    )
+    registerSuperagentTools(mcp, {
+      engine: this.engine,
+      credential,
+      kick: () => this.options.kick(),
+    })
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,

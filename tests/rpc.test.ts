@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { WebSocketServer } from 'ws'
-import { RpcClient, RpcError } from '../src/codex/rpc.ts'
+import { RpcClient, RpcError } from '../packages/superagent/src/codex/rpc.ts'
 
 test('RPC initializes, handles interleaved events and fails in-flight calls when disconnected', async (t) => {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })

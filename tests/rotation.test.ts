@@ -3,11 +3,16 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Engine } from '../src/core/engine.ts'
-import { Store } from '../src/core/store.ts'
-import { Dispatcher } from '../src/core/dispatcher.ts'
-import { defaultRotationPolicy } from '../src/core/rotation.ts'
-import { DeliveryError, type Credential, type Message, type Worker } from '../src/core/types.ts'
+import { Engine } from '../packages/superagent/src/core/engine.ts'
+import { Store } from '../packages/superagent/src/core/store.ts'
+import { Dispatcher } from '../packages/superagent/src/core/dispatcher.ts'
+import { defaultRotationPolicy } from '../packages/superagent/src/core/rotation.ts'
+import {
+  DeliveryError,
+  type Credential,
+  type Message,
+  type Worker,
+} from '../packages/superagent/src/core/types.ts'
 import { FakeCodex, workerInput, assignmentInput } from './helpers.ts'
 
 const options = { pollMs: 50, retryMs: 50, maxAttempts: 3, concurrency: 4 }

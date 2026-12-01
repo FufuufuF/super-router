@@ -5,8 +5,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-workspace'
 import { basename } from 'node:path'
 import Schema from '@deepseek-ai/schemastery'
-import { PluginConfig, RouterManager } from './dsh/routers.ts'
-import { routerCommand } from './dsh/commands.ts'
+import { PluginConfig, RouterManager, routerCommand } from '@dsh-superagent/superagent/dsh'
 
 export const name = 'dsh-superagent'
 export const inject = ['agents', 'sessionController', 'sessionPersistence', 'tools', 'systemPrompt']

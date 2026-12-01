@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, readFileSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Runtime } from '../src/runtime.ts'
+import { Runtime } from '../packages/superagent/src/runtime.ts'
 
 test('a state directory has one runtime owner and restores the same MCP endpoint after restart', async (t) => {
   const stateDir = mkdtempSync(join(tmpdir(), 'dsh-runtime-'))

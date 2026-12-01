@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, writeFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { readCodexCredential } from '../src/dsh/codex-credentials.ts'
+import { readCodexCredential } from '../packages/superagent/src/dsh/codex-credentials.ts'
 
 test('Codex credential reuse is pinned to the active provider and HTTPS destination', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-credential-'))

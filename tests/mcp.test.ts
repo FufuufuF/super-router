@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { setup, workerInput, assignmentInput } from './helpers.ts'
-import { LocalServer } from '../src/mcp/server.ts'
+import { LocalServer } from '../packages/superagent/src/mcp/server.ts'
 
 test('private handoff authenticates ownership, persists idempotently and never enters Router feedback', async (t) => {
   const { engine, store } = setup()

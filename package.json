@@ -1,56 +1,31 @@
 {
-  "name": "dsh-superagent",
+  "name": "dsh-superagent-workspace",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Persistent Codex workers for DeepSeek Harness",
-  "main": "lib/index.js",
-  "types": "lib/index.d.ts",
-  "exports": {
-    ".": "./lib/index.js",
-    "./core": "./lib/core/engine.js",
-    "./codex-credentials": "./lib/dsh/codex-credentials.js",
-    "./package.json": "./package.json"
-  },
-  "bin": {
-    "dsh-superagent": "./lib/cli.js"
-  },
-  "files": [
-    "lib",
-    "cordis.patch.yml",
-    "skills",
-    "README.md",
-    "docs"
-  ],
-  "dsh": {
-    "manifestVersion": 1,
-    "bundle": {
-      "patch": "./cordis.patch.yml"
-    }
-  },
+  "packageManager": "pnpm@12.14.0",
   "engines": {
-    "node": ">=24.0.0",
-    "dsh": "^0.2.1-alpha.2"
+    "node": ">=24.0.0"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test tests/*.test.ts",
-    "format": "prettier --write \"{src,tests,scripts}/**/*.ts\" \"*.json\" \".vscode/*.json\"",
-    "format:check": "prettier --check \"{src,tests,scripts}/**/*.ts\" \"*.json\" \".vscode/*.json\"",
-    "check": "npm run format:check && npm run typecheck && npm test && npm run build",
-    "smoke:codex": "node --import tsx scripts/smoke-codex.ts",
+    "build": "pnpm -r run build",
+    "typecheck": "pnpm build && tsc --noEmit",
+    "test": "pnpm build && node --import tsx --test tests/*.test.ts",
+    "format": "prettier --write \"{apps,packages,tests,scripts}/**/*.ts\" \"{apps,packages}/**/*.json\" \"*.json\" \"pnpm-workspace.yaml\" \".vscode/*.json\"",
+    "format:check": "prettier --check \"{apps,packages,tests,scripts}/**/*.ts\" \"{apps,packages}/**/*.json\" \"*.json\" \"pnpm-workspace.yaml\" \".vscode/*.json\"",
+    "check": "pnpm format:check && pnpm db:check && pnpm build && tsc --noEmit && node --import tsx --test tests/*.test.ts",
+    "smoke:codex": "pnpm build && node --import tsx scripts/smoke-codex.ts",
     "patch:dsh-ui": "node --import tsx scripts/patch-dsh-command-ui.ts",
-    "smoke:rotation": "node --import tsx scripts/smoke-rotation.ts"
+    "smoke:rotation": "pnpm build && node --import tsx scripts/smoke-rotation.ts",
+    "db:generate": "pnpm --filter @dsh-superagent/superagent db:generate",
+    "db:check": "pnpm --filter @dsh-superagent/superagent db:check"
   },
-  "dependencies": {
+  "devDependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
     "proper-lockfile": "4.1.2",
     "smol-toml": "1.6.0",
     "ws": "8.18.3",
-    "zod": "4.4.3"
-  },
-  "peerDependencies": {
+    "zod": "4.4.3",
     "@deepseek-ai/cordis": "4.0.5-alpha.1",
     "@deepseek-ai/dsh-agent": "0.2.1-alpha.2",
     "@deepseek-ai/dsh-api-session-controller": "0.2.1-alpha.2",
@@ -62,20 +37,7 @@
     "@deepseek-ai/dsh-system-prompt": "0.2.1-alpha.2",
     "@deepseek-ai/dsh-tools": "0.2.1-alpha.2",
     "@deepseek-ai/dsh-workspace": "0.2.1-alpha.2",
-    "@deepseek-ai/schemastery": "3.18.5-alpha.1"
-  },
-  "peerDependenciesMeta": {
-    "@deepseek-ai/dsh-commands": {
-      "optional": true
-    },
-    "@deepseek-ai/dsh-credentials": {
-      "optional": true
-    },
-    "@deepseek-ai/dsh-workspace": {
-      "optional": true
-    }
-  },
-  "devDependencies": {
+    "@deepseek-ai/schemastery": "3.18.5-alpha.1",
     "@deepseek-ai/dsh-agent-loop": "0.2.1-alpha.2",
     "@deepseek-ai/dsh-session-projection": "0.2.1-alpha.2",
     "@types/node": "^24.0.0",
@@ -84,11 +46,5 @@
     "prettier": "3.10.1",
     "tsx": "^4.20.0",
     "typescript": "6.0.3"
-  },
-  "overrides": {
-    "@deepseek-ai/cordis-plugin-include": "1.0.10-alpha.1",
-    "@deepseek-ai/cordis-plugin-loader": "1.0.6-alpha.1",
-    "@deepseek-ai/cordis": "4.0.5-alpha.1",
-    "@deepseek-ai/schemastery": "3.18.5-alpha.1"
   }
 }

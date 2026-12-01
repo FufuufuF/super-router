@@ -12,10 +12,10 @@ import LlmRuntime, { LlmAdapter, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
-import * as Superagent from '../src/index.ts'
-import { PluginConfig, RouterManager } from '../src/dsh/routers.ts'
-import { Engine } from '../src/core/engine.ts'
-import { Store } from '../src/core/store.ts'
+import * as Superagent from '../apps/dsh-plugin/src/index.ts'
+import { PluginConfig, RouterManager } from '../packages/superagent/src/dsh/routers.ts'
+import { Engine } from '../packages/superagent/src/core/engine.ts'
+import { Store } from '../packages/superagent/src/core/store.ts'
 
 class NoModel extends LlmAdapter {
   async resolveModel(provider: string, model: string) {

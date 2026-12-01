@@ -4,8 +4,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setup, FakeCodex, workerInput, assignmentInput } from './helpers.ts'
-import { Dispatcher } from '../src/core/dispatcher.ts'
-import { DeliveryError, type Message } from '../src/core/types.ts'
+import { Dispatcher } from '../packages/superagent/src/core/dispatcher.ts'
+import { DeliveryError, type Message } from '../packages/superagent/src/core/types.ts'
 const options = { pollMs: 50, retryMs: 50, maxAttempts: 3, concurrency: 4 }
 
 test('paused delivery retains messages, workers progress independently and ordinary messages keep order', async (t) => {

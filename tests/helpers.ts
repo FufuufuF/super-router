@@ -1,6 +1,12 @@
-import { Engine } from '../src/core/engine.ts'
-import { Store } from '../src/core/store.ts'
-import type { CodexAdapter, Credential, Message, NativeState, Worker } from '../src/core/types.ts'
+import { Engine } from '../packages/superagent/src/core/engine.ts'
+import { Store } from '../packages/superagent/src/core/store.ts'
+import type {
+  CodexAdapter,
+  Credential,
+  Message,
+  NativeState,
+  Worker,
+} from '../packages/superagent/src/core/types.ts'
 
 export const workerInput = (key = 'worker') => ({
   key,
