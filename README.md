@@ -69,6 +69,7 @@ Router 的模型认证与 Worker 的 Codex 认证相互独立；本机 Codex 已
 apps/dsh-plugin/       DSH 插件配置、模块组装、CLI 入口和 Router Skill
 packages/superagent/   派工核心、Codex 运行时、DSH 接入和 Worker MCP
 packages/database/     SQLite 连接初始化、私有文件权限和统一 PRAGMA
+packages/task/         Task 树业务与存储，暂未接入插件（见包内 README）
 scripts/               开发与冒烟验证脚本
 tests/                 跨包行为与集成测试
 ```

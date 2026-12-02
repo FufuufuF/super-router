@@ -363,6 +363,19 @@ importers:
         specifier: 0.31.11
         version: 0.31.11
 
+  packages/task:
+    dependencies:
+      '@dsh-superagent/database':
+        specifier: workspace:*
+        version: link:../database
+      drizzle-orm:
+        specifier: 0.45.4
+        version: 0.45.4(@types/better-sqlite3@9.6.0)(better-sqlite3@13.2.0)
+    devDependencies:
+      drizzle-kit:
+        specifier: 0.31.11
+        version: 0.31.11
+
 packages:
 
   '@deepseek-ai/cordis-plugin-group@1.0.5':

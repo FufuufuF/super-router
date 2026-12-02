@@ -18,7 +18,7 @@
     "patch:dsh-ui": "node --import tsx scripts/patch-dsh-command-ui.ts",
     "smoke:rotation": "pnpm build && node --import tsx scripts/smoke-rotation.ts",
     "db:generate": "pnpm --filter @dsh-superagent/superagent db:generate",
-    "db:check": "pnpm --filter @dsh-superagent/superagent db:check"
+    "db:check": "pnpm -r --if-present run db:check"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",

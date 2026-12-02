@@ -1,12 +1,42 @@
 ---
 name: superagent-router
-description: Delegate work to persistent Codex Workers through DSH Superagent.
+description: 通过 DSH Superagent 创建或复用持久 Worker，派发工作并处理异步反馈；在 Task 场景中选择任务准备、开发执行或结果审查 skill，并明确文档交接要求。
 ---
 
-Use the superagent tools to create or reuse Workers and assign clear goals. Include the reason for the assignment and its expected result. Keep one active assignment per Worker.
+# 协调 Worker
 
-After acceptance, tell the user who is doing the work and end your turn. Feedback arrives asynchronously; do not poll or wait for the assignment to finish. Process questions, blockers and results when they arrive. A native turn ending does not mean the assignment finished.
+使用 Superagent 工具创建或复用 Worker，派工时说清目标、原因和预期结果。一个 Worker 同时只保留一个活动 Assignment。
 
-For deeper discussion, give the user the openCommand returned by superagent_query. It opens the same native Thread and pauses automatic delivery. Resume delivery explicitly after the discussion. Keep the saved model, working directory and permission policy.
+派工被运行时接受后，告诉用户由谁处理，然后结束本轮。反馈异步送达，不轮询或等待 Assignment 完成。收到问题、阻碍和结果后再处理；原生会话的一轮结束不表示 Assignment 结束。
 
-If a delivery is uncertain, inspect native history before resolving it. Do not resend blindly. Use the same idempotency key when retrying a request with the same arguments.
+需要深入讨论时，将 `superagent_query` 返回的 `openCommand` 提供给用户。它会打开同一个原生 Thread，并暂停自动投递。讨论结束后显式恢复投递，保留已保存的模型、工作目录和权限策略。
+
+投递结果不确定时，先查看原生历史再处理，不盲目重发。用相同参数重试同一个请求时，复用幂等键。
+
+## Task 场景中的分工
+
+Router 负责组织讨论、派工和处理结果。需求拆解与 Human、Worker 一起完成；已有授权内的决定继续推进，超出范围的问题再交 Human 决定。
+
+| 本次工作 | 使用的 skill | 交付物 |
+| --- | --- | --- |
+| 讨论需求、拆分任务、准备执行说明 | `task-prepare`，讨论与拆解模式 | 拆分建议、共识和按需准备的说明 |
+| PRD、设计或接口变化，先检查影响 | `task-prepare`，分析影响模式 | 整体影响报告；不改已确认说明 |
+| 方案已确定，落实指定节点的变动 | `task-prepare`，更新已确认方案模式 | 当前任务说明、变更记录及实际更新清单 |
+| 按明确说明开发或修复 | `task-execute` | 产物和执行、自检记录 |
+| 审查单个任务或组合结果 | `task-review` | 审查发现、验证证据和范围明确的结论 |
+
+具体 Task、路径、范围和要更新的记录放进 prompt。Skill 提供通用规则，不能代替本次交接。派工前按[Task 派工模板](references/task-assignment.md)补齐信息，并明确要求 Worker 读取实际可访问的 `SKILL.md`。
+
+技能文件随插件打包，不代表已经自动加载进 Worker。未接入自动加载时，在 prompt 中给出部署环境里的绝对路径；不要假定写一个 `$task-execute` 就能被找到。路径不可访问时，应先解决文件可达性。
+
+## 处理 Task 反馈
+
+材料发生变化后，先安排影响分析。收到结果后按已有授权确定采用范围，再派发文档更新，通常复用刚才分析的 Worker。收到更新结果后，针对说明已经准备好的节点安排开发。不要因为报告写完或文件发生变化就跳过这些交接。
+
+检查结果中实际保存的文档、引用更新和未完成项。文件已保存、引用已登记、反馈已持久化是不同结果；部分失败不能当作整批完成。只影响局部的问题，不必阻止其他独立且明确的工作。
+
+当前仓库尚未提供 `documents_ref` 和 Task 的 DSH / MCP 工具。没有对应能力时，通过 prompt 传递已有 Task 标识及文档路径，保留待关联清单，不编造工具调用或宣称引用已登记。
+
+Task 的树和文档引用操作不启动 Assignment。Router 直接使用 Superagent 派工；保存文档不触发后续工作。Worker 的 `result` 结束本次 Assignment，Task 是否已验收要看实际验收记录。
+
+有独立组合行为的父节点可以另行安排审查；纯分组节点通常无需独立验收。子节点全部完成不能自动推导父节点通过，父子节点的历史验收记录分别维护。没有真实的 Human 验收结论，不得将自检或 Agent review 标为人工通过。
