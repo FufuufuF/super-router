@@ -1,3 +1,4 @@
+import { createTaskExtension } from './task.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-session-controller'
 import type {} from '@deepseek-ai/dsh-commands'
@@ -33,11 +34,15 @@ export const Config = Schema.object({
 /** Restores enabled Routers and registers the current-session command when DSH supports it. */
 export async function apply(ctx: Context, input: PluginConfig): Promise<void> {
   const config = PluginConfig.parse(input)
-  const manager = new RouterManager(ctx, config, (error) =>
-    ctx.logger.error(
-      'Superagent runtime: %s',
-      error instanceof Error ? error.message : 'unknown failure',
-    ),
+  const manager = new RouterManager(
+    ctx,
+    config,
+    (error) =>
+      ctx.logger.error(
+        'Superagent runtime: %s',
+        error instanceof Error ? error.message : 'unknown failure',
+      ),
+    createTaskExtension,
   )
   let closing = false
   ctx.effect(() => async () => {
@@ -60,7 +65,8 @@ export async function apply(ctx: Context, input: PluginConfig): Promise<void> {
   if (workspace && routerSessionId)
     ctx.inject(['workspaceRegistry'], async (uiCtx) => {
       const entry = await uiCtx.workspaceRegistry.create(workspace, basename(workspace))
-      if (!closing) await entry.attachSession(routerSessionId as SessionId)
+      const binding = manager.list().find((item) => item.routerId === routerSessionId)
+      if (!closing && binding) await entry.attachSession(binding.sessionId as SessionId)
     })
   ctx.logger.info('Superagent ready; use /superagent enable in the desired conversation')
 }

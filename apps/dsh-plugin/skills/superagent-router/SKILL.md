@@ -27,7 +27,7 @@ Router 负责组织讨论、派工和处理结果。需求拆解与 Human、Work
 
 具体 Task、路径、范围和要更新的记录放进 prompt。Skill 提供通用规则，不能代替本次交接。派工前按[Task 派工模板](references/task-assignment.md)补齐信息，并明确要求 Worker 读取实际可访问的 `SKILL.md`。
 
-技能文件随插件打包，不代表已经自动加载进 Worker。未接入自动加载时，在 prompt 中给出部署环境里的绝对路径；不要假定写一个 `$task-execute` 就能被找到。路径不可访问时，应先解决文件可达性。
+插件会在 Router 上下文中提供 skill 和派工模板的绝对路径。派工正文写清 Worker 必须读取哪个 `SKILL.md`，不依赖 `$task-execute` 等自动发现写法。路径不可访问时，报告具体路径，由部署修复。
 
 ## 处理 Task 反馈
 
@@ -35,7 +35,9 @@ Router 负责组织讨论、派工和处理结果。需求拆解与 Human、Work
 
 检查结果中实际保存的文档、引用更新和未完成项。文件已保存、引用已登记、反馈已持久化是不同结果；部分失败不能当作整批完成。只影响局部的问题，不必阻止其他独立且明确的工作。
 
-当前仓库尚未提供 `documents_ref` 和 Task 的 DSH / MCP 工具。没有对应能力时，通过 prompt 传递已有 Task 标识及文档路径，保留待关联清单，不编造工具调用或宣称引用已登记。
+派工前用 `task_get` 读取 `documents_ref` 及解析后的绝对路径。引用类别为 `spec`、`changes`、`result`，每类最多一个入口；`task_update` 的 `documents_ref` 整组替换，省略保留，`[]` 清空。新文档可采用返回的建议路径，但建议路径并未创建或登记。非 UUID Task 的目录名使用 ID 的 SHA-256 摘要，文档中仍写真实 Task ID。先保存文件，再登记引用，最后提交反馈。Task 写调用结果不确定时先读树或节点核对，无法唯一确认则上报，不盲目重试新增操作。
+
+同一文档同一时间只安排一个 Worker 写入；共享说明也指定一个维护者。写入前读取现有内容，发现非预期变化时报告冲突。记录真实 Assignment ID，重试先补全已有条目；新轮次再追加。反馈提交失败或结果不确定时，以相同 key 和内容重试，不重复开发或追加记录。
 
 Task 的树和文档引用操作不启动 Assignment。Router 直接使用 Superagent 派工；保存文档不触发后续工作。Worker 的 `result` 结束本次 Assignment，Task 是否已验收要看实际验收记录。
 

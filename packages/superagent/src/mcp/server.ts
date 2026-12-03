@@ -1,3 +1,4 @@
+import { toolError, type RuntimeExtension } from '../extensions.ts'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
@@ -7,6 +8,8 @@ import type { Engine } from '../core/engine.ts'
 import { registerSuperagentTools } from './tools.ts'
 
 export interface LocalServerOptions {
+  extension?: RuntimeExtension
+  run?: <T>(action: () => T | Promise<T>) => Promise<T>
   port: number
   controlToken?: string
   pause: (workerId: string) => Promise<void>
@@ -120,6 +123,37 @@ export class LocalServer {
       credential,
       kick: () => this.options.kick(),
     })
+    for (const tool of this.options.extension?.tools ?? []) {
+      mcp.registerTool(
+        tool.name,
+        {
+          description: tool.description,
+          inputSchema: tool.schema,
+          annotations: {
+            readOnlyHint: tool.readOnly,
+            destructiveHint: !tool.readOnly,
+            idempotentHint: tool.readOnly,
+            openWorldHint: false,
+          },
+        },
+        async (args) => {
+          try {
+            const run = () =>
+              tool.run(tool.schema.parse(args), {
+                workerId: credential.workerId,
+                assignmentId: this.engine.worker(credential.workerId).assignmentId,
+              })
+            const text = await (this.options.run ? this.options.run(run) : run())
+            return { content: [{ type: 'text' as const, text }] }
+          } catch (error) {
+            return {
+              isError: true,
+              content: [{ type: 'text' as const, text: JSON.stringify(toolError(error)) }],
+            }
+          }
+        },
+      )
+    }
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,

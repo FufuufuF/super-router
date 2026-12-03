@@ -1,0 +1,1 @@
+ALTER TABLE `task_nodes` ADD `documents_ref` text DEFAULT '[]' NOT NULL;

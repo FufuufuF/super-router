@@ -1,6 +1,12 @@
+export interface TaskDocumentRef {
+  key: 'spec' | 'changes' | 'result'
+  path: string
+}
+
 export interface TaskContent {
   title: string
   goal: string
+  documents_ref: TaskDocumentRef[]
 }
 
 export interface Task extends TaskContent {
@@ -15,6 +21,7 @@ export interface Task extends TaskContent {
 export interface NewTask {
   title: string
   goal?: string
+  documents_ref?: TaskDocumentRef[]
   children?: NewTask[]
 }
 
@@ -22,6 +29,7 @@ export interface CreateTaskInput {
   id: string
   title: string
   goal?: string
+  documents_ref?: TaskDocumentRef[]
 }
 
 export type TaskContentPatch = Partial<TaskContent>

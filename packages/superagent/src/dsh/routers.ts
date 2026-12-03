@@ -1,40 +1,41 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
-import { createHash } from 'node:crypto'
-import { chmodSync, mkdirSync, readFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { chmodSync, mkdirSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import lockfile from 'proper-lockfile'
 import { z } from 'zod'
-import { savePrivate } from '../codex/files.ts'
+import type { ExtensionFactory } from '../extensions.ts'
+import { Operations } from '../operations.ts'
 import { Runtime, RuntimeConfig } from '../runtime.ts'
 import { DshInbox } from './inbox.ts'
 import { resolveRouter } from './router.ts'
+import { loadRegistry, managedStateDir, saveRegistry, type RouterRegistration } from './registry.ts'
 import { installTools } from './tools.ts'
 
-export const PluginConfig = RuntimeConfig.extend({
-  workspace: RuntimeConfig.shape.workspace.optional(),
-  routerSessionId: RuntimeConfig.shape.routerSessionId.optional(),
-}).refine(
-  (config) => Boolean(config.workspace) === Boolean(config.routerSessionId),
-  'workspace and routerSessionId must be configured together, or both omitted',
-)
+export const PluginConfig = RuntimeConfig.omit({ routerId: true })
+  .extend({
+    workspace: RuntimeConfig.shape.workspace.optional(),
+    routerSessionId: RuntimeConfig.shape.routerSessionId.optional(),
+  })
+  .refine(
+    (config) => Boolean(config.workspace) === Boolean(config.routerSessionId),
+    'workspace and routerSessionId must be configured together, or both omitted',
+  )
 export type PluginConfig = z.infer<typeof PluginConfig>
-const Binding = z
-  .object({ id: z.string().min(1), workspace: z.string().refine(isAbsolute) })
-  .strict()
-type Binding = z.infer<typeof Binding>
-const Registry = z.object({ version: z.literal(1), routers: z.array(Binding) }).strict()
 
-/** Each opted-in DSH session owns a separate runtime; the registry survives UI/session disposal. */
+/** Stable Router identities own runtimes; sessions only own the current tool binding. */
 export class RouterManager {
   private readonly registryDir: string
   private readonly registryPath: string
-  private readonly bindings = new Map<string, Binding>()
+  private readonly bindings = new Map<string, RouterRegistration>()
   private readonly runtimes = new Map<string, Runtime>()
   private readonly pending = new Map<string, Promise<Runtime>>()
   private readonly decorations = new Map<Agent, () => void>()
   private readonly failures = new Map<string, string>()
+  private readonly gates = new Map<string, Operations>()
+  private readonly commands = new Operations()
   private readonly cancellation = new AbortController()
   private readonly inbox: DshInbox
   private release?: () => Promise<void>
@@ -45,28 +46,43 @@ export class RouterManager {
     private readonly ctx: Context,
     readonly config: PluginConfig,
     private readonly report: (error: unknown) => void,
+    private readonly extensionFactory?: ExtensionFactory,
   ) {
     this.registryDir = join(config.stateDir, 'routers')
     this.registryPath = join(this.registryDir, 'registry.json')
-    this.inbox = new DshInbox(ctx)
+    this.inbox = new DshInbox(
+      ctx,
+      (id) => {
+        const binding = this.bindings.get(id)
+        if (!binding) throw new Error(`Unknown Router: ${id}`)
+        return binding.sessionId
+      },
+      (id, action) => this.gate(id).run(action),
+    )
     ctx.on('agent/created', ({ agent }) => {
       this.decorate(agent)
     })
     ctx.on('agent/disposed', ({ agent }) => {
-      this.decorations.get(agent)?.()
-      this.decorations.delete(agent)
+      this.undecorate(agent)
     })
   }
 
   initialize(): Promise<void> {
     return (this.initialization ??= this.restore())
   }
-
+  private gate(id: string): Operations {
+    let gate = this.gates.get(id)
+    if (!gate) this.gates.set(id, (gate = new Operations()))
+    return gate
+  }
+  private bindingForSession(sessionId: string): RouterRegistration | undefined {
+    return [...this.bindings.values()].find((b) => b.sessionId === sessionId)
+  }
   private async restore(): Promise<void> {
-    mkdirSync(this.config.stateDir, { recursive: true, mode: 0o700 })
-    chmodSync(this.config.stateDir, 0o700)
-    mkdirSync(this.registryDir, { recursive: true, mode: 0o700 })
-    chmodSync(this.registryDir, 0o700)
+    for (const dir of [this.config.stateDir, this.registryDir]) {
+      mkdirSync(dir, { recursive: true, mode: 0o700 })
+      chmodSync(dir, 0o700)
+    }
     this.release = await lockfile.lock(this.registryDir, {
       realpath: false,
       stale: 30_000,
@@ -77,167 +93,204 @@ export class RouterManager {
       },
     })
     this.cancellation.signal.throwIfAborted()
-    let saved: Binding[] = []
-    try {
-      saved = Registry.parse(JSON.parse(readFileSync(this.registryPath, 'utf8'))).routers
-    } catch (error) {
-      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error
-    }
-    for (const binding of saved) {
-      if (this.bindings.has(binding.id))
-        throw new Error(`Duplicate Router in registry: ${binding.id}`)
-      this.bindings.set(binding.id, binding)
-    }
-    const { routerSessionId, workspace } = this.config
-    if (routerSessionId && workspace) {
-      // Never silently move a command-created Router onto the legacy database.
-      if (this.bindings.has(routerSessionId))
-        throw new Error(
-          'Configured Router already has a managed state directory; omit workspace and routerSessionId',
-        )
-      await this.activate({ id: routerSessionId, workspace })
-    }
-    // A deleted/unavailable session must not disable the command or healthy Routers.
+    const saved = loadRegistry(this.registryPath, this.config)
+    for (const binding of saved) this.bindings.set(binding.routerId, binding)
     await Promise.all(
       saved.map(async (binding) => {
         try {
           await this.activate(binding)
         } catch (error) {
-          this.report(new Error(`Could not restore Router ${binding.id}: ${reason(error)}`))
+          this.report(new Error(`Could not restore Router ${binding.routerId}: ${reason(error)}`))
         }
       }),
     )
   }
-
-  private stateDir(id: string): string {
-    return id === this.config.routerSessionId
-      ? this.config.stateDir
-      : join(this.registryDir, createHash('sha256').update(id).digest('hex'))
+  private undecorate(agent: Agent): void {
+    this.decorations.get(agent)?.()
+    this.decorations.delete(agent)
   }
-
   private decorate(agent: Agent): void {
     if (this.cancellation.signal.aborted || this.decorations.has(agent)) return
-    const runtime = this.runtimes.get(agent.id)
-    if (runtime) this.decorations.set(agent, installTools(agent, runtime))
+    const binding = this.bindingForSession(agent.id)
+    const runtime = binding && this.runtimes.get(binding.routerId)
+    if (!binding || !runtime) return
+    this.decorations.set(
+      agent,
+      installTools(agent, runtime, (action) =>
+        this.gate(binding.routerId).run(() => {
+          this.cancellation.signal.throwIfAborted()
+          if (
+            this.bindings.get(binding.routerId)?.sessionId !== agent.id ||
+            this.ctx.agents.get(agent.id) !== agent ||
+            !this.decorations.has(agent)
+          )
+            throw new Error('This session no longer owns the Router tools')
+          return action()
+        }),
+      ),
+    )
   }
-
-  private activate(binding: Binding, current?: Agent): Promise<Runtime> {
+  private activate(binding: RouterRegistration, current?: Agent): Promise<Runtime> {
     this.cancellation.signal.throwIfAborted()
-    const live = this.runtimes.get(binding.id)
+    const live = this.runtimes.get(binding.routerId)
     if (live) {
       if (current) this.decorate(current)
+      this.failures.delete(binding.routerId)
       return Promise.resolve(live)
     }
-    const existing = this.pending.get(binding.id)
+    const existing = this.pending.get(binding.routerId)
     if (existing) return existing
     const operation = this.start(binding, current)
       .catch((error) => {
-        this.failures.set(binding.id, reason(error))
+        this.failures.set(binding.routerId, reason(error))
         throw error
       })
-      .finally(() => this.pending.delete(binding.id))
-    this.pending.set(binding.id, operation)
+      .finally(() => this.pending.delete(binding.routerId))
+    this.pending.set(binding.routerId, operation)
     return operation
   }
-
-  private async start(binding: Binding, current?: Agent): Promise<Runtime> {
+  private async start(binding: RouterRegistration, current?: Agent): Promise<Runtime> {
     const agent =
       current ??
       (await resolveRouter(
         this.ctx,
-        binding.id as SessionId,
+        binding.sessionId as SessionId,
         this.config.startupTimeoutMs,
         this.cancellation.signal,
       ))
     this.cancellation.signal.throwIfAborted()
-    if (agent.id !== binding.id) throw new Error('Resolved a different Router session')
+    if (agent.id !== binding.sessionId) throw new Error('Resolved a different Router session')
     if (agent.session.header.cwd && agent.session.header.cwd !== binding.workspace)
       throw new Error('Router workspace differs from its saved binding')
-    // Ensure a freshly-created conversation is durable before saving its Router binding.
     await this.ctx.sessionPersistence.flush()
     this.cancellation.signal.throwIfAborted()
     const runtime = await Runtime.start(
       {
         ...this.config,
-        routerSessionId: binding.id,
+        routerId: binding.routerId,
+        routerSessionId: binding.sessionId,
         workspace: binding.workspace,
-        stateDir: this.stateDir(binding.id),
-        mcpPort: binding.id === this.config.routerSessionId ? this.config.mcpPort : 0,
+        stateDir: binding.stateDir,
+        mcpPort: binding.stateDir === this.config.stateDir ? this.config.mcpPort : 0,
       },
       this.inbox,
       this.report,
       true,
+      this.extensionFactory,
     )
     try {
       this.cancellation.signal.throwIfAborted()
       if (this.ctx.agents.get(agent.id) !== agent)
         throw new Error('Router session closed while enabling; reopen it and retry')
-      this.runtimes.set(binding.id, runtime)
-      this.decorate(agent)
-      if (binding.id !== this.config.routerSessionId && !this.bindings.has(binding.id)) {
-        savePrivate(this.registryPath, {
-          version: 1,
-          routers: [...this.bindings.values(), binding],
-        })
-        this.bindings.set(binding.id, binding)
+      if (!this.bindings.has(binding.routerId)) {
+        saveRegistry(this.registryPath, [...this.bindings.values(), binding])
+        this.bindings.set(binding.routerId, binding)
       }
-      this.failures.delete(binding.id)
+      this.runtimes.set(binding.routerId, runtime)
+      this.decorate(agent)
+      this.failures.delete(binding.routerId)
       runtime.startDispatch()
       return runtime
     } catch (error) {
-      this.decorations.get(agent)?.()
-      this.decorations.delete(agent)
-      this.runtimes.delete(binding.id)
+      this.undecorate(agent)
+      this.runtimes.delete(binding.routerId)
       await runtime.stop()
       throw error
     }
   }
-
-  async enable(agent: Agent): Promise<{ runtime: Runtime; alreadyEnabled: boolean }> {
+  private validateAgent(agent: Agent): string {
     this.cancellation.signal.throwIfAborted()
     if (agent.session.header.origin === 'subagent') throw new Error('请在主会话中启用 Router')
     if (this.ctx.agents.get(agent.id) !== agent)
       throw new Error('当前会话已关闭，请重新打开后执行命令')
     const workspace = agent.session.header.cwd
-    const binding =
-      this.bindings.get(agent.id) ??
-      (agent.id === this.config.routerSessionId
-        ? { id: agent.id, workspace: this.config.workspace! }
-        : undefined)
-    if (!binding && (!workspace || !isAbsolute(workspace)))
+    const saved = this.bindingForSession(agent.id)
+    const cwd = workspace ?? saved?.workspace
+    if (!cwd || !isAbsolute(cwd))
       throw new Error('当前会话没有工作目录，请在项目工作区中打开会话后重试')
-    const alreadyEnabled = this.runtimes.has(agent.id) || this.pending.has(agent.id)
-    const runtime = await this.activate(binding ?? { id: agent.id, workspace: workspace! }, agent)
-    return { runtime, alreadyEnabled }
+    return cwd
   }
-
-  status(
-    id: string,
-  ): { stateDir: string; workspace: string; workers?: number; error?: string } | undefined {
-    const runtime = this.runtimes.get(id)
-    const binding = this.bindings.get(id)
-    if (runtime)
-      return {
-        stateDir: runtime.config.stateDir,
-        workspace: runtime.config.workspace,
-        workers: runtime.view().length,
-      }
-    if (binding)
-      return {
-        stateDir: this.stateDir(id),
-        workspace: binding.workspace,
-        error: this.failures.get(id) ?? 'Router 尚未就绪',
-      }
-    return undefined
+  enable(agent: Agent): Promise<{ runtime: Runtime; alreadyEnabled: boolean }> {
+    return this.commands.run(async () => {
+      const workspace = this.validateAgent(agent)
+      const binding = this.bindingForSession(agent.id)
+      const alreadyEnabled = Boolean(binding && this.runtimes.has(binding.routerId))
+      const routerId = binding?.routerId ?? `router_${randomUUID()}`
+      const runtime = await this.activate(
+        binding ?? {
+          routerId,
+          sessionId: agent.id,
+          workspace,
+          stateDir: managedStateDir(this.config.stateDir, routerId),
+        },
+        agent,
+      )
+      return { runtime, alreadyEnabled }
+    })
   }
-
+  bind(agent: Agent, routerId: string): Promise<void> {
+    return this.commands.run(async () => {
+      const workspace = this.validateAgent(agent)
+      const binding = this.bindings.get(routerId)
+      if (!binding) throw new Error(`Unknown Router: ${routerId}`)
+      const occupied = this.bindingForSession(agent.id)
+      if (occupied && occupied.routerId !== routerId) throw new Error('当前会话已绑定其他 Router')
+      if (workspace !== binding.workspace) throw new Error('会话工作目录与 Router 工作目录不同')
+      if (binding.sessionId === agent.id) {
+        await this.activate(binding, agent)
+        return
+      }
+      await this.gate(routerId).run(async () => {
+        let old = this.ctx.agents.get(binding.sessionId as SessionId)
+        if (isBusy(old)) throw new Error('旧 Router 会话仍有活动回合或待处理消息，请结束后再切换')
+        await this.ctx.sessionPersistence.flush()
+        this.validateAgent(agent)
+        old = this.ctx.agents.get(binding.sessionId as SessionId)
+        if (isBusy(old)) throw new Error('旧 Router 会话开始了新回合，请结束后再切换')
+        const next = { ...binding, sessionId: agent.id }
+        saveRegistry(
+          this.registryPath,
+          [...this.bindings.values()].map((b) => (b.routerId === routerId ? next : b)),
+        )
+        this.bindings.set(routerId, next)
+        if (old) this.undecorate(old)
+        const runtime = this.runtimes.get(routerId)
+        if (runtime) {
+          runtime.config.routerSessionId = agent.id
+          try {
+            this.decorate(agent)
+            this.failures.delete(routerId)
+          } catch (error) {
+            this.failures.set(routerId, reason(error))
+            throw error
+          }
+        }
+      })
+      await this.activate(this.bindings.get(routerId)!, agent)
+    })
+  }
+  status(id: string) {
+    const binding = this.bindingForSession(id)
+    return binding && this.routerStatus(binding)
+  }
+  private routerStatus(binding: RouterRegistration) {
+    const runtime = this.runtimes.get(binding.routerId)
+    return {
+      ...binding,
+      workers: runtime?.view().length,
+      error: this.failures.get(binding.routerId) ?? (runtime ? undefined : 'Router 尚未就绪'),
+    }
+  }
+  list() {
+    return [...this.bindings.values()].map((b) => this.routerStatus(b))
+  }
   stop(): Promise<void> {
     if (this.stopping) return this.stopping
     this.cancellation.abort(new Error('Superagent plugin is unloading'))
-    for (const dispose of this.decorations.values()) dispose()
-    this.decorations.clear()
+    for (const agent of this.decorations.keys()) this.undecorate(agent)
     return (this.stopping = (async () => {
       await this.initialization?.catch(() => {})
+      await this.commands.drain()
       await Promise.allSettled(this.pending.values())
       try {
         const results = await Promise.allSettled(
@@ -245,13 +298,20 @@ export class RouterManager {
         )
         this.runtimes.clear()
         for (const result of results) if (result.status === 'rejected') this.report(result.reason)
+        await Promise.all([...this.gates.values()].map((gate) => gate.drain()))
       } finally {
         await this.release?.()
       }
     })())
   }
 }
-
 function reason(error: unknown): string {
   return error instanceof Error ? error.message : 'Unknown error'
+}
+
+function isBusy(agent?: Agent): boolean {
+  return Boolean(
+    agent &&
+    (agent.status === 'running' || agent.inbox.nextTurn.length || agent.inbox.nextStep.length),
+  )
 }

@@ -2,7 +2,7 @@
 
 DeepSeek Harness 的本地 Agent 协作插件：Router 在 DSH 中分派工作，Worker 使用持久化的 Codex 会话，用户可打开 Worker 终端直接讨论。
 
-已实现持久化派工、原生 Codex 会话、MCP 反馈、Router 异步通知和 Worker 自动会话轮换。Router 会话轮换、桌面管理面板和 Codex App 接入留待后续。
+已实现持久化派工、原生 Codex 会话、MCP 反馈、Router 异步通知、Worker 自动会话轮换，以及 Task 树和文档引用。Router 使用稳定 ID，支持显式切换绑定的 DSH 会话。桌面管理面板和 Codex App 接入留待后续。
 
 ## 本地运行
 
@@ -51,13 +51,13 @@ dsh --profile superagent
 
 DSH 0.2.1-alpha.2 会将仅有命令记录的新会话继续显示为欢迎页，导致命令已经成功却看不到回执。`pnpm patch:dsh-ui` 为本机 DSH 安装一处针对 `/superagent` 的前端兼容修复，随后刷新网页即可。它自动定位 PATH 中的 DSH，严格核对版本和代码，备份原文件；重复运行不会重复修改。重装同版本 DSH 后可重新执行，其他版本会拒绝修改，需先确认是否仍有此问题。
 
-可以在多个会话中分别启用 Router。每个会话都有独立的状态目录、Worker 和反馈端口，绑定记录保存在 `stateDir/routers/registry.json`，重启 DSH 后自动恢复。未启用的会话不会获得协作工具。命令回执会显示该会话的状态目录，供下文 CLI 命令使用。此命令不迁移其他 Router 的 Worker。
+可以在多个会话中分别启用 Router。每个 Router 都有独立的状态目录、Worker 和反馈端口，绑定记录保存在 `stateDir/routers/registry.json`，重启 DSH 后自动恢复。未启用的会话不会获得协作工具。命令回执会显示该会话的状态目录，供下文 CLI 命令使用。此命令不迁移其他 Router 的 Worker。
 
 Router 的模型认证与 Worker 的 Codex 认证相互独立；本机 Codex 已能调用模型，不代表 DSH Router 已配置完成。退出启动终端会停止服务，再次执行上面的命令可恢复；同一个 profile 不要重复启动。
 
 已有 Codex 公司网关配置时，Router 也可使用同一网关，无需 DeepSeek API Key。可选入口 `dsh-superagent/codex-credentials` 在启动时同步认证，配合 DSH 内置的 Responses adapter 使用。公司模型可配置在 `~/.dsh/cordis.patch.yml`，供普通 `dsh web`、`dsh headless` 和 `superagent` 共用；详见 [复用 Codex 模型配置](docs/codex-model.md)。
 
-原有固定 Router 配置继续有效：同时设置 `workspace` 和 `routerSessionId` 时，该 Router 沿用 `stateDir` 下的原数据库，其他会话仍可通过命令启用。不要修改旧数据库对应的会话 ID 或工作目录；新会话用 `/superagent enable` 即可。如果需要启动时创建固定 Router，可继续在 `agent-loop.config.agents` 中配置其 `id`、`sessionId`、`cwd`、`provider` 和 `model`。
+原有固定 Router 配置继续有效：同时设置 `workspace` 和 `routerSessionId` 时，该 Router 沿用 `stateDir` 下的原数据库，其他会话仍可通过命令启用。需要新 Router 时用 `/superagent enable`；要继续已有 Router 时，先用 `/superagent list` 找到 ID，再在相同工作目录的新会话中执行 `/superagent bind <routerId>`。旧会话有活动回合或待处理消息时需先结束。切换保留 Worker、活动 Assignment、两份数据库和端口，后续反馈送到新会话。旧配置只在首次登记时导入，不覆盖后续绑定。如果需要启动时创建固定 Router，可继续在 `agent-loop.config.agents` 中配置其 `id`、`sessionId`、`cwd`、`provider` 和 `model`。
 
 插件会等待正在创建或恢复的 Router，避免启动时争抢会话写入权。某个命令绑定的会话无法恢复时，会记录错误，不阻止其他 Router 启动；进入该会话执行 `/superagent status` 查看原因，排除后执行 `/superagent enable` 重试。标准 Web profile 已加载命令服务；自定义交互 profile 需加载 `@deepseek-ai/dsh-commands` 和相应的命令 UI。
 
@@ -69,7 +69,7 @@ Router 的模型认证与 Worker 的 Codex 认证相互独立；本机 Codex 已
 apps/dsh-plugin/       DSH 插件配置、模块组装、CLI 入口和 Router Skill
 packages/superagent/   派工核心、Codex 运行时、DSH 接入和 Worker MCP
 packages/database/     SQLite 连接初始化、私有文件权限和统一 PRAGMA
-packages/task/         Task 树业务与存储，暂未接入插件（见包内 README）
+packages/task/         Task 树、文档引用、独立存储（由插件组装）
 scripts/               开发与冒烟验证脚本
 tests/                 跨包行为与集成测试
 ```
@@ -84,7 +84,7 @@ dsh plugin --profile superagent add "link:$PWD/apps/dsh-plugin"
 
 然后重启 DSH。已有 `stateDir`、Router 绑定、SQLite 数据和 Worker manifest 沿用原位置，无需迁移。旧的 `node lib/cli.js` 命令改为 `node apps/dsh-plugin/lib/cli.js`；运行时返回的 `openCommand` 会指向 Superagent 包内的 CLI。
 
-本轮仅迁移已有功能，尚未建立 task 包。Database 使用 `better-sqlite3` 13.2.0，统一连接创建、私有文件权限、WAL、FULL 同步级别和 5 秒锁等待超时，返回原生数据库连接，由调用方负责关闭。Superagent 使用 Drizzle ORM 定义业务表和查询，通过同步事务的 `immediate` 模式保留原来的写锁行为，回滚与嵌套 savepoint 仍由驱动处理。稳定 Router 身份另行实现。
+Database 使用 `better-sqlite3` 13.2.0，统一连接创建、私有文件权限、WAL、FULL 同步级别和 5 秒锁等待超时，返回原生数据库连接，由调用方负责关闭。Superagent 使用 Drizzle ORM 定义业务表和查询，通过同步事务的 `immediate` 模式保留原来的写锁行为，回滚与嵌套 savepoint 仍由驱动处理。Router 注册文件使用 version 2，保存稳定 ID、当前 Session、工作目录和实际状态目录。version 1 在注册锁内备份后迁移，旧 ID 保留；重复身份或冲突绑定会报错。
 
 表定义放在 `packages/superagent/src/storage/schema.ts`，迁移文件放在同包的 `migrations/`。Store 启动时校验旧库并调用官方 migrator，迁移记录使用独立的 `__superagent_migrations` 表。原有 v1、v2 数据库直接接入，业务记录和幂等回执不重写；未知版本或不完整的表结构会拒绝接入。JSON 继续以文本保存，显式编解码，以保留 JSON `null` 与 SQL NULL 的区别。
 
@@ -149,11 +149,19 @@ Worker 通过 `dsh_worker` 的 `worker_feedback` 上报 `progress`、`question`�
 
 取消会撤销尚未投递的输入，并对已经运行的原生轮次发送中断。停止插件仅断开管理连接，保留 app-server，恢复时继续使用原会话。若旧 PID 仍存活但认证连接失败，运行时拒绝启动第二个执行器，保留错误供检查。
 
-默认权限为 `workspace-write` 和 `on-request`。每次恢复都会重新应用并核对工作目录、模型和权限；未指定模型时保存首次解析出的模型。反馈工具 `worker_feedback` 和交接工具 `worker_handoff` 单独配置为允许调用，保证后台上报无需终端逐次确认。其他审批和交互请求保留给原生客户端，同时通知 Router 打开终端处理。
+默认权限为 `workspace-write` 和 `on-request`。每次恢复都会重新应用并核对工作目录、模型和权限；未指定模型时保存首次解析出的模型。反馈工具 `worker_feedback`、交接工具 `worker_handoff` 和插件提供的 Task MCP 工具配置为允许调用，保证后台上报无需终端逐次确认。其他审批和交互请求保留给原生客户端，同时通知 Router 打开终端处理。
 
 Worker 仅启用本插件的反馈 MCP，在线程配置中禁用继承的其他 MCP 和插件；不会修改用户的全局 Codex 配置。模型提供方配置和登录仍使用本机 Codex 环境。每个 Worker 使用独立的 MCP 凭据，反馈校验 Worker、Session 代次和 Assignment 归属；旧代次的反馈只留档。
 
 状态目录权限为 `0700`，SQLite、控制凭据和原生 manifest 为 `0600`。MCP 只监听 `127.0.0.1`，拒绝浏览器 Origin，限制请求体大小。首版保留消息和事件历史，尚未实现历史清理。
+
+## Task 工具与文档
+
+插件为每个 Router 在固定状态目录创建 `tasks.sqlite`，与 Superagent 的 `state.sqlite` 分开。Router 的 DSH 工具和已认证 Worker 的 MCP 提供同一组操作：`task_get_tree`、`task_get`、`task_get_ancestors`、`task_get_children`、`task_create_tree`、`task_add`、`task_update`、`task_move`、`task_remove`。Task 操作不触发派工，也不要求活动 Assignment。
+
+`documents_ref` 是 `{ key, path }` 数组，类别为 `spec`、`changes`、`result`，每类最多一个本地 Markdown 入口，按需创建。更新时整组替换，省略保留，空数组清空。相对路径以 Router 工作目录解析，`task_get` 同时返回保存路径、绝对路径及未创建的建议路径。文件由 Worker 原生工具维护，删除引用或 Task 保留文件。Task 写操作暂不提供持久幂等回执；结果不确定时先查询核对，不盲目重试新增。
+
+Router 上下文提供三个 Task skill 和派工模板的绝对路径。派工正文指定 skill、Task、代码工作目录、说明与记录路径、范围和结果要求。Worker 先读 skill 和说明，保存文件、登记变化的引用，再提交反馈；部分失败分别报告，反馈重试复用相同 key 和内容。多人写同一文档由 Router 协调，不提供文件锁或自动合并。Agent 自检和 review 不代表 Human 验收。
 
 ## Worker 自动会话轮换
 
@@ -199,3 +207,5 @@ DSH_SMOKE_LIVE=1 pnpm smoke:rotation
 完整设计见 [技术方案](docs/technical-design.md)，实际验证范围见 [首版实现记录](docs/implementation-v1.md)。
 
 `smoke:rotation` 使用临时工作区和真实模型，通过模拟高用量事件触发轮换，验证原生用量事件、私有 MCP 交接、后继 Thread 的上下文记忆、旧进程退出及第二代会话重启恢复。它不连接用户的 DSH profile；测试结束只清理自己创建的进程与临时状态。
+
+真实 Task 流程验证：`DSH_SMOKE_LIVE=1 pnpm smoke:task`。此命令调用真实模型，在临时目录中验证准备、影响分析、采用变更、限定范围执行以及单任务与组合结果审查；保留文档与反馈作为核查材料。

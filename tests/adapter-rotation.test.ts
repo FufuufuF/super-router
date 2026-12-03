@@ -26,6 +26,8 @@ test('native generations use separate manifests/connections and last usage event
       mcpUrl: 'http://127.0.0.1:9999/mcp',
       rpcTimeoutMs: 1000,
       startupTimeoutMs: 1000,
+      workerToolNames: ['task_get'],
+      workerInstructions: 'Read the explicitly assigned skill file.',
     },
     (event) => events.push(event),
   )
@@ -136,5 +138,7 @@ test('native generations use separate manifests/connections and last usage event
   assert.deepEqual(config.mcp_servers.dsh_worker.enabled_tools, [
     'worker_feedback',
     'worker_handoff',
+    'task_get',
   ])
+  assert.match(String(starts[0]!.developerInstructions), /Read the explicitly assigned skill file/)
 })

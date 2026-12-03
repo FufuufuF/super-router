@@ -40,3 +40,67 @@ test('a state directory has one runtime owner and restores the same MCP endpoint
     /another Router/,
   )
 })
+
+test('extensions initialize under the state lease and failures release resources for a clean retry', async (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'dsh-extension-'))
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }))
+  const input = {
+    stateDir,
+    workspace: '/tmp',
+    routerSessionId: 'session',
+    routerId: 'stable-router',
+  }
+  const inbox = { send: async () => {} }
+  await assert.rejects(
+    Runtime.start(
+      input,
+      inbox,
+      () => {},
+      true,
+      () => {
+        throw new Error('extension failed')
+      },
+    ),
+    /extension failed/,
+  )
+  let closed = false,
+    captured: unknown
+  const runtime = await Runtime.start(
+    input,
+    inbox,
+    () => {},
+    true,
+    (context) => {
+      captured = context
+      return {
+        tools: [],
+        close: () => {
+          closed = true
+        },
+      }
+    },
+  )
+  assert.deepEqual(captured, { routerId: 'stable-router', workspace: '/tmp', stateDir })
+  const entered = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<void>()
+  const running = runtime.runOperation(async () => {
+    entered.resolve()
+    await release.promise
+    assert.equal(closed, false)
+  })
+  await entered.promise
+  const stopping = runtime.stop()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(closed, false)
+  release.resolve()
+  await running
+  await stopping
+  assert.equal(closed, true)
+  await assert.rejects(
+    runtime.runOperation(() => 'late'),
+    /stopping/,
+  )
+  const restored = await Runtime.start({ ...input, routerSessionId: 'replacement-session' }, inbox)
+  assert.equal(restored.engine.router.id, 'stable-router')
+  await restored.stop()
+})

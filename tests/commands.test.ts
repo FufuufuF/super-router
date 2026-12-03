@@ -30,7 +30,7 @@ function temporary(t: TestContext) {
   t.after(() => rmSync(root, { recursive: true, force: true }))
   return root
 }
-async function host() {
+async function host(model: LlmAdapter = new NoModel()) {
   const ctx = new Context()
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SessionStore)
@@ -40,11 +40,20 @@ async function host() {
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(AgentLoop, { agents: [] })
   await ctx.plugin(CommandRuntime)
-  ctx.llm.registerAdapter(['fixture'], new NoModel())
+  ctx.llm.registerAdapter(['fixture'], model)
   const persisted = new Map<string, string>()
   let flush = async () => {}
   ctx.reflect.provide('sessionPersistence', {
     flush: () => flush(),
+    open: async (id: SessionId) => ({
+      read: async (offset: number, limit: number) => ({
+        events: ctx.agents
+          .get(id)!
+          .session.snapshotEvents()
+          .slice(offset, offset + limit),
+      }),
+      [Symbol.asyncDispose]: async () => {},
+    }),
     create: async () => ({ append: async () => {}, close: async () => {}, flush: async () => {} }),
   })
   ctx.reflect.provide('sessionController', {
@@ -137,7 +146,10 @@ test('real DSH command opts in only the receiving sessions, is idempotent and re
 
   // Seed saved Worker data with its launch cancelled, without starting any native process.
   const store = new Store(join(firstDir, 'state.sqlite'))
-  const engine = new Engine(store, { id: first.id, workspace: '/tmp' })
+  const registration = json(join(stateDir, 'routers/registry.json')).routers.find(
+    (b: { sessionId: string }) => b.sessionId === first.id,
+  )
+  const engine = new Engine(store, { id: registration.routerId, workspace: '/tmp' })
   const worker = engine.create({
     key: 'persisted',
     name: 'Saved worker',
@@ -255,8 +267,231 @@ test('legacy Router retains its database while commands add independent Router s
   assert.notEqual(directory(added.text), stateDir)
   assert.deepEqual(
     json(join(stateDir, 'routers/registry.json')).routers.map(
-      (binding: { id: string }) => binding.id,
+      (binding: { sessionId: string }) => binding.sessionId,
     ),
-    [extra.id],
+    [legacy.id, extra.id],
   )
+})
+
+test('bind moves scoped tools while preserving Router, task database, endpoint and workers across restart', async (t) => {
+  const stateDir = temporary(t),
+    h = await host()
+  t.after(() => h.ctx.fiber.dispose())
+  const old = await h.create('old', '/tmp'),
+    target = await h.create('new', '/tmp')
+  const wrong = await h.create('wrong-directory', '/elsewhere')
+  const plugin = await h.ctx.plugin(Superagent, { stateDir })
+  await h.command(old)
+  const binding = json(join(stateDir, 'routers/registry.json')).routers[0]
+  assert.match(binding.routerId, /^router_[\da-f-]+$/)
+  const endpoint = json(join(binding.stateDir, 'control.json')).endpoint
+  const create = h.ctx.tools.get('task_create_tree', old)!
+  const execute = (tool: typeof create, input: unknown) =>
+    tool.execute(input, { signal: new AbortController().signal } as never)
+  const result = (await execute(create, {
+    root: {
+      title: 'Project',
+      children: [{ title: 'Child', documents_ref: [{ key: 'spec', path: 'docs/spec.md' }] }],
+    },
+  })) as { ok: boolean; value: string }
+  assert.equal(result.ok, true)
+  assert.equal((await h.command(wrong, `/superagent bind ${binding.routerId}`)).kind, 'error')
+  const swapped = await h.command(target, `/superagent bind ${binding.routerId}`)
+  assert.equal(swapped.kind, 'success', swapped.text)
+  assert.equal(h.ctx.tools.get('task_get_tree', old), undefined)
+  assert.equal(h.ctx.tools.get('superagent_assign', old), undefined)
+  assert.match((await h.command(old, '/superagent status')).text!, /尚未启用/)
+  const stale = (await execute(create, { root: { title: 'Stale' } })) as {
+    ok: boolean
+    error: string
+  }
+  assert.equal(stale.ok, false)
+  assert.match(stale.error, /no longer owns/)
+  const tree = (await execute(h.ctx.tools.get('task_get_tree', target)!, {})) as { value: string }
+  assert.match(tree.value, /Project/)
+  assert.match(tree.value, /Child/)
+  assert.equal(json(join(binding.stateDir, 'control.json')).endpoint, endpoint)
+  assert.equal(json(join(stateDir, 'routers/registry.json')).routers[0].routerId, binding.routerId)
+  assert.equal(json(join(stateDir, 'routers/registry.json')).routers[0].sessionId, target.id)
+  const prompt = await h.ctx.systemPrompt.assemble({ scope: target })
+  assert.match(JSON.stringify(prompt), /task_get_tree/)
+  assert.match(JSON.stringify(prompt), /task-execute\/SKILL.md/)
+  await plugin.dispose()
+  await h.ctx.plugin(Superagent, { stateDir })
+  const reopened = (await execute(h.ctx.tools.get('task_get_tree', target)!, {})) as {
+    value: string
+  }
+  assert.equal(reopened.value, tree.value)
+  // The original session may explicitly enable a separate Router afterwards.
+  assert.equal((await h.command(old)).kind, 'success')
+  assert.equal(json(join(stateDir, 'routers/registry.json')).routers.length, 2)
+  assert.equal((await h.command(old, `/superagent bind ${binding.routerId}`)).kind, 'error')
+})
+
+test('bind waits for active Router tools and rejects a switch while the old session is running', async (t) => {
+  const stateDir = temporary(t),
+    h = await host()
+  t.after(() => h.ctx.fiber.dispose())
+  const old = await h.create('serial-old', '/tmp'),
+    target = await h.create('serial-new', '/tmp')
+  const entered = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<void>()
+  const { z } = await import('zod')
+  const manager = new RouterManager(
+    h.ctx,
+    PluginConfig.parse({ stateDir }),
+    () => {},
+    () => ({
+      tools: [
+        {
+          name: 'extension_wait',
+          description: 'Delayed test mutation',
+          schema: z.object({}),
+          readOnly: false,
+          run: async () => {
+            entered.resolve()
+            await release.promise
+            return 'done'
+          },
+        },
+      ],
+      close: () => {},
+    }),
+  )
+  t.after(() => manager.stop())
+  await manager.initialize()
+  const { runtime } = await manager.enable(old)
+  const running = h.ctx.tools
+    .get('extension_wait', old)!
+    .execute({}, { signal: new AbortController().signal } as never)
+  await entered.promise
+  const binding = manager.status(old.id)!
+  const switchSession = manager.bind(target, binding.routerId)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(manager.status(old.id)!.sessionId, old.id)
+  release.resolve()
+  await running
+  await switchSession
+  assert.equal(manager.status(target.id)!.routerId, binding.routerId)
+  assert.equal(runtime.config.routerSessionId, target.id)
+  const descriptor = Object.getOwnPropertyDescriptor(target, 'status')
+  Object.defineProperty(target, 'status', { configurable: true, value: 'running' })
+  await assert.rejects(manager.bind(old, binding.routerId), /活动回合/)
+  if (descriptor) Object.defineProperty(target, 'status', descriptor)
+  else Reflect.deleteProperty(target, 'status')
+})
+
+test('failed binding publication leaves old tools usable and allows a later retry', async (t) => {
+  const stateDir = temporary(t),
+    h = await host()
+  t.after(() => h.ctx.fiber.dispose())
+  const old = await h.create('publish-old', '/tmp'),
+    target = await h.create('publish-new', '/tmp')
+  const manager = new RouterManager(h.ctx, PluginConfig.parse({ stateDir }), () => {})
+  t.after(() => manager.stop())
+  await manager.initialize()
+  await manager.enable(old)
+  const binding = manager.status(old.id)!,
+    path = join(stateDir, 'routers/registry.json')
+  const saved = readFileSync(path)
+  rmSync(path)
+  mkdirSync(path)
+  await assert.rejects(manager.bind(target, binding.routerId))
+  assert.ok(h.ctx.tools.get('superagent_assign', old))
+  assert.equal(h.ctx.tools.get('superagent_assign', target), undefined)
+  rmSync(path, { recursive: true })
+  const { writeFileSync } = await import('node:fs')
+  writeFileSync(path, saved)
+  await manager.bind(target, binding.routerId)
+  assert.equal(manager.status(target.id)!.routerId, binding.routerId)
+})
+
+test('feedback for an assignment started before bind reaches only the new Router session', async (t) => {
+  class Receiver extends NoModel {
+    async *stream(): AsyncIterable<StreamChunk> {
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'text-delta', index: 0, text: 'Received' }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: 'Received' } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+  const stateDir = temporary(t),
+    h = await host(new Receiver())
+  t.after(() => h.ctx.fiber.dispose())
+  const old = await h.create('feedback-old', '/tmp'),
+    target = await h.create('feedback-new', '/tmp')
+  const errors: unknown[] = []
+  const manager = new RouterManager(h.ctx, PluginConfig.parse({ stateDir }), (error) =>
+    errors.push(error),
+  )
+  t.after(() => manager.stop())
+  await manager.initialize()
+  const { runtime } = await manager.enable(old)
+  const engine = runtime.engine,
+    store = engine.store
+  const worker = engine.create({
+    key: 'ongoing',
+    name: 'Ongoing',
+    purpose: 'Continue through bind',
+    config: { cwd: '/tmp' },
+  })
+  const assignment = engine.assign({
+    key: 'work',
+    workerId: worker.id,
+    brief: 'Work',
+    rationale: 'Test',
+    expected: 'Result',
+  })
+  for (const effect of store.list('effect')) store.put('effect', { ...effect, status: 'cancelled' })
+  await manager.bind(target, engine.router.id)
+  assert.equal(engine.worker(worker.id).assignmentId, assignment.id)
+  const message = engine.feedback(store.require('credential', `${worker.id}:1`), {
+    key: 'finished',
+    assignmentId: assignment.id,
+    kind: 'result',
+    content: 'Completed after the session changed',
+  })
+  runtime.dispatcher.kick()
+  await runtime.dispatcher.settle()
+  await target.whenIdle()
+  assert.doesNotMatch(
+    JSON.stringify(old.session.snapshotEvents()),
+    /Completed after the session changed/,
+  )
+  assert.match(
+    JSON.stringify(target.session.snapshotEvents()),
+    /Completed after the session changed/,
+  )
+  assert.equal(
+    store.list('effect').find((effect) => effect.targetId === message.id)!.status,
+    'done',
+  )
+  assert.equal(store.require('assignment', assignment.id).status, 'completed')
+  assert.deepEqual(errors, [])
+})
+
+test('Task initialization failure disables only its Router and can be retried after repair', async (t) => {
+  const stateDir = temporary(t),
+    h = await host()
+  t.after(() => h.ctx.fiber.dispose())
+  const broken = await h.create('broken-task-store', '/tmp'),
+    healthy = await h.create('healthy-task-store', '/tmp')
+  const plugin = await h.ctx.plugin(Superagent, { stateDir })
+  await h.command(broken)
+  await h.command(healthy)
+  const registration = json(join(stateDir, 'routers/registry.json')).routers.find(
+    (b: { sessionId: string }) => b.sessionId === broken.id,
+  )
+  await plugin.dispose()
+  const { writeFileSync } = await import('node:fs')
+  const path = join(registration.stateDir, 'tasks.sqlite')
+  writeFileSync(path, 'not a database')
+  await h.ctx.plugin(Superagent, { stateDir })
+  assert.equal((await h.command(broken, '/superagent status')).kind, 'error')
+  assert.equal(h.ctx.tools.get('superagent_assign', broken), undefined)
+  assert.equal(h.ctx.tools.get('task_get_tree', broken), undefined)
+  assert.ok(h.ctx.tools.get('task_get_tree', healthy))
+  rmSync(path)
+  assert.equal((await h.command(broken)).kind, 'success')
+  assert.ok(h.ctx.tools.get('task_get_tree', broken))
 })

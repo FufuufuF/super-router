@@ -289,6 +289,12 @@ importers:
       '@dsh-superagent/superagent':
         specifier: workspace:*
         version: link:../../packages/superagent
+      '@dsh-superagent/task':
+        specifier: workspace:*
+        version: link:../../packages/task
+      zod:
+        specifier: 4.4.3
+        version: 4.4.3
 
   packages/database:
     dependencies:

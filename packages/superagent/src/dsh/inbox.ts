@@ -14,13 +14,23 @@ declare module '@deepseek-ai/dsh-llm' {
 /** Durable inbox delivery keyed by feedback ID, including restored history and pending messages. */
 export class DshInbox implements RouterInbox {
   private readonly consumed = new WeakMap<object, Set<string>>()
-  constructor(private readonly ctx: Context) {
+  constructor(
+    private readonly ctx: Context,
+    private readonly sessionFor: (routerId: string) => string = (id) => id,
+    private readonly serialize: <T>(id: string, action: () => Promise<T>) => Promise<T> = (
+      _id,
+      action,
+    ) => action(),
+  ) {
     ctx.on('session/event', (session, event) => {
       if (event.type === 'user/message') this.consumed.get(session)?.add(event.data.id)
     })
   }
   async send(router: RouterBinding, message: Message): Promise<void> {
-    const result = await this.ctx.sessionController.resolveAgent(router.id as SessionId)
+    return this.serialize(router.id, () => this.deliver(this.sessionFor(router.id), message))
+  }
+  private async deliver(sessionId: string, message: Message): Promise<void> {
+    const result = await this.ctx.sessionController.resolveAgent(sessionId as SessionId)
     if ('error' in result) throw result.error
     const agent = result.agent
     const id = MessageId(`dsh-superagent:${message.id}`)

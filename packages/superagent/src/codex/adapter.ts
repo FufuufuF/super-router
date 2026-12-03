@@ -58,6 +58,8 @@ const Event = z
   })
   .passthrough()
 export interface AdapterOptions {
+  workerToolNames?: string[]
+  workerInstructions?: string
   stateDir: string
   binary: string
   expectedVersion: string
@@ -213,16 +215,20 @@ export class NativeCodexAdapter implements CodexAdapter {
       const mcpServers: Record<string, object> = Object.fromEntries(
         Object.keys(effective.mcp_servers ?? {}).map((name) => [name, { enabled: false }]),
       )
+      const workerToolNames = [
+        'worker_feedback',
+        'worker_handoff',
+        ...(this.options.workerToolNames ?? []),
+      ]
       mcpServers.dsh_worker = {
         enabled: true,
         url: this.options.mcpUrl,
         bearer_token_env_var: 'DSH_WORKER_TOKEN',
         required: true,
-        enabled_tools: ['worker_feedback', 'worker_handoff'],
-        tools: {
-          worker_feedback: { approval_mode: 'approve' },
-          worker_handoff: { approval_mode: 'approve' },
-        },
+        enabled_tools: workerToolNames,
+        tools: Object.fromEntries(
+          workerToolNames.map((name) => [name, { approval_mode: 'approve' }]),
+        ),
       }
       const plugins = Object.fromEntries(
         Object.keys(effective.plugins ?? {}).map((name) => [name, { enabled: false }]),
@@ -247,7 +253,7 @@ export class NativeCodexAdapter implements CodexAdapter {
           model: worker.config.model ?? manifest.model,
           sandbox: worker.config.sandbox,
           approvalPolicy: worker.config.approvalPolicy,
-          developerInstructions: `${workerInstructions}\n${worker.config.instructions}`,
+          developerInstructions: `${workerInstructions}\n${this.options.workerInstructions ?? ''}\n${worker.config.instructions}`,
           config: { mcp_servers: mcpServers, plugins },
         })
       } catch (error) {

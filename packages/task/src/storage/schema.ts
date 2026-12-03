@@ -1,3 +1,4 @@
+import type { TaskDocumentRef } from '../core/types.ts'
 import { sql } from 'drizzle-orm'
 import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 
@@ -10,6 +11,10 @@ export const tasks = sqliteTable(
     parentId: text('parent_id'),
     title: text('title').notNull(),
     goal: text('goal').notNull(),
+    documents_ref: text('documents_ref', { mode: 'json' })
+      .$type<TaskDocumentRef[]>()
+      .notNull()
+      .default(sql`'[]'`),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
     deletedAt: text('deleted_at'),

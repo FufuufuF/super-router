@@ -1,3 +1,4 @@
+import { validateDocumentRefs } from './documents.ts'
 import type { TaskRepository } from './repository.ts'
 import { TaskTreeError, type CreateTaskInput, type Task, type TaskPatch } from './types.ts'
 
@@ -95,9 +96,15 @@ export function validatePatch(patch: TaskPatch, allowParent: boolean): void {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch))
     throw new TaskTreeError('INVALID_INPUT', 'A task patch must be an object')
   for (const key of Object.keys(patch)) {
-    if (key !== 'title' && key !== 'goal' && !(allowParent && key === 'parentId'))
+    if (
+      key !== 'title' &&
+      key !== 'goal' &&
+      key !== 'documents_ref' &&
+      !(allowParent && key === 'parentId')
+    )
       throw new TaskTreeError('INVALID_INPUT', `Unsupported task field: ${key}`)
   }
+  if (patch.documents_ref !== undefined) validateDocumentRefs(patch.documents_ref)
   if (patch.title !== undefined) requireText(patch.title, 'title')
   if (patch.goal !== undefined && typeof patch.goal !== 'string')
     throw new TaskTreeError('INVALID_INPUT', 'goal must be a string')
@@ -120,7 +127,7 @@ function insert(
 ): Task {
   requireText(input.id, 'id')
   requireText(input.title, 'title')
-  validatePatch({ goal: input.goal }, false)
+  validatePatch({ goal: input.goal, documents_ref: input.documents_ref }, false)
   const now = new Date().toISOString()
   const task: Task = {
     id: input.id,
@@ -128,6 +135,7 @@ function insert(
     parentId,
     title: input.title,
     goal: input.goal ?? '',
+    documents_ref: structuredClone(input.documents_ref ?? []),
     createdAt: now,
     updatedAt: now,
     deletedAt: null,

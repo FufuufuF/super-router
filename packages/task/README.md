@@ -1,6 +1,6 @@
 # Task tree
 
-Standalone Task tree logic. The DSH plugin, MCP tools, Superagent dispatch, and runtime Router/session mapping are not connected to this package.
+Standalone Task tree logic. The plugin composes this package with Superagent through generic runtime extensions; Task itself imports no Superagent code.
 
 ```ts
 import { TaskStore, Tree, TreeService } from '@dsh-superagent/task'
@@ -27,16 +27,19 @@ try {
 
 ## API and boundaries
 
-`Tree` exposes the seven atomic operations: `createRoot(routerId, input)`, `createChild(parentId, input)`, `deleteTask(taskId)`, `updateTask(taskId, patch)`, `getTask(taskId)`, `getAncestors(taskId)`, and `getChild(taskId)`. Creation inputs include the caller's ID, title, and optional goal. Reads return structured nodes; a missing or deleted node throws `TaskTreeError` with code `TASK_NOT_FOUND`. Deletion returns all removed nodes in preorder, including the specified node.
+`Tree` exposes the seven atomic operations: `createRoot(routerId, input)`, `createChild(parentId, input)`, `deleteTask(taskId)`, `updateTask(taskId, patch)`, `getTask(taskId)`, `getAncestors(taskId)`, and `getChild(taskId)`. Creation inputs include the caller's ID, title, optional goal, and optional `documents_ref`. Reads return structured nodes; a missing or deleted node throws `TaskTreeError` with code `TASK_NOT_FOUND`. Deletion returns all removed nodes in preorder, including the specified node.
 
 `TreeService` generates UUIDs and returns Markdown strings with stable IDs. Its methods take a single input object:
 
 | Method | Input |
 | --- | --- |
 | `getTree` | `{ routerId }` |
-| `createTree` | `{ routerId, root: { title, goal?, children? } }` |
-| `addTasks` | `{ parentId, tasks: [{ title, goal?, children? }] }` |
-| `updateTask` | `{ taskId, patch: { title?, goal? } }` |
+| `getTask` | `{ taskId, workspace }` (details and resolved document paths) |
+| `getAncestors` | `{ taskId }` |
+| `getChildren` | `{ taskId }` |
+| `createTree` | `{ routerId, root: { title, goal?, documents_ref?, children? } }` |
+| `addTasks` | `{ parentId, tasks: [{ title, goal?, documents_ref?, children? }] }` |
+| `updateTask` | `{ taskId, patch: { title?, goal?, documents_ref? } }` |
 | `moveTask` | `{ taskId, newParentId }` |
 | `removeTask` | `{ taskId }` |
 
@@ -53,7 +56,7 @@ The design leaves several details open. This standalone implementation uses thes
 - Siblings use database insertion order. Moving an existing node retains its original creation order among its new siblings. There is no explicit reorder API.
 - Removal soft-deletes the subtree that exists during the transaction. Ordinary reads exclude those nodes. IDs, content, ownership, parent references, and deletion timestamps remain stored. Removing the root releases its active binding, allowing a new tree with new IDs. No restore, root replacement, physical purge, or cascading deletion of other component history is implemented.
 - Tree views and receipts use fenced Markdown text, showing titles, goals, hierarchy and IDs. Fences adapt to embedded backticks in content.
-- The caller chooses the database path and closes the store. `task_nodes` and `__task_migrations` are isolated from Superagent tables, so storage supports either a separate file or a shared file without deciding plugin integration policy.
+- The caller chooses the database path and closes the store. `task_nodes` and `__task_migrations` are isolated from Superagent tables, so storage supports either a separate file or a shared file with separate migration history. The plugin uses `<router.stateDir>/tasks.sqlite`.
 
 ## Transactions and extension
 
@@ -64,3 +67,11 @@ Every mutation operation includes validation, writes, and receipt generation in 
 Separate service calls commit separately. To keep children while removing their parent, move them explicitly first. Previously moved children remain at their new locations if a later operation fails. SQLite serializes writers, but request idempotency keys, optimistic conflict detection, and retry policies remain future work.
 
 Generate migrations with `pnpm --filter @dsh-superagent/task db:generate`; the workspace `pnpm check` validates migrations, build, types, formatting, and behavior tests.
+
+## Document references
+
+`documents_ref` defaults to `[]`. Each reference is `{ key: 'spec' | 'changes' | 'result', path: string }`; categories cannot repeat. Patches replace the complete array, omission preserves it, and `[]` clears it. A new migration preserves pre-existing rows.
+
+Paths must name local `.md` or `.markdown` files; URLs, shell expansion, blank paths and control characters are rejected. Relative paths resolve against the explicit Router workspace, independently of Worker cwd. No file existence check, filesystem write or directory allowlist is imposed. Removing references and soft-deleting tasks preserve files.
+
+`defaultDocumentRefs(id)` suggests `.tasks/<id>/<category>.md` for UUIDs; other IDs use the complete SHA-256 digest for their directory. Suggestions do not create files or register references. `getTask` exposes both registered and suggested absolute paths. Tree views stay compact.

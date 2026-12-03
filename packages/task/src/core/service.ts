@@ -1,3 +1,4 @@
+import { defaultDocumentRefs, resolveDocumentPath } from './documents.ts'
 import { randomUUID } from 'node:crypto'
 import type { TaskRepository } from './repository.ts'
 import { Tree, requireText, validatePatch } from './tree.ts'
@@ -17,6 +18,37 @@ export class TreeService {
       if (!root) return 'No task tree is bound to this Router.'
       return `Task tree:\n\n${renderTree(collect(new Tree(repository), root.id))}`
     })
+  }
+
+  getTask(input: { taskId: string; workspace: string }): string {
+    const task = new Tree(this.repository).getTask(input.taskId)
+    const describe = (refs: Task['documents_ref']) =>
+      refs.map((ref) => ({
+        ...ref,
+        absolutePath: resolveDocumentPath(input.workspace, ref.path),
+      }))
+    return fenced(
+      JSON.stringify(
+        {
+          ...task,
+          documents: describe(task.documents_ref),
+          suggestedDocuments: describe(defaultDocumentRefs(task.id)),
+        },
+        null,
+        2,
+      ),
+      'json',
+    )
+  }
+
+  getAncestors(input: { taskId: string }): string {
+    const tasks = new Tree(this.repository).getAncestors(input.taskId)
+    return tasks.length ? renderTree(tasks) : 'This task has no ancestors.'
+  }
+
+  getChildren(input: { taskId: string }): string {
+    const tasks = new Tree(this.repository).getChild(input.taskId)
+    return tasks.length ? renderTree(tasks) : 'This task has no children.'
   }
 
   createTree(input: { routerId: string; root: NewTask }): string {
@@ -93,7 +125,7 @@ function validateNewTask(input: NewTask): void {
   if (!input || typeof input !== 'object' || Array.isArray(input))
     throw new TaskTreeError('INVALID_INPUT', 'A new task must be an object')
   for (const key of Object.keys(input)) {
-    if (!['title', 'goal', 'children'].includes(key))
+    if (!['title', 'goal', 'children', 'documents_ref'].includes(key))
       throw new TaskTreeError('INVALID_INPUT', `Unsupported new task field: ${key}`)
   }
   if (input.children !== undefined && !Array.isArray(input.children))
@@ -147,7 +179,11 @@ function renderTree(tasks: Task[]): string {
     )
   }
   const body = lines.join('\n')
+  return fenced(body, 'text')
+}
+
+function fenced(body: string, language: string): string {
   const longestFence = Math.max(0, ...(body.match(/`+/g) ?? []).map((run) => run.length))
   const fence = '`'.repeat(Math.max(3, longestFence + 1))
-  return `${fence}text\n${body}\n${fence}`
+  return `${fence}${language}\n${body}\n${fence}`
 }

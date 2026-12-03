@@ -284,7 +284,7 @@ test('soft deletion retains data across reopen and Task migrations coexist with 
   assert.equal(old.goal, 'Historical content')
   assert.ok(old.deleted_at)
   assert.equal(db.prepare('SELECT count(*) FROM task_nodes').pluck().get(), 3)
-  assert.equal(db.prepare('SELECT count(*) FROM __task_migrations').pluck().get(), 1)
+  assert.equal(db.prepare('SELECT count(*) FROM __task_migrations').pluck().get(), 2)
   assert.equal(db.prepare('SELECT count(*) FROM __superagent_migrations').pluck().get(), 1)
   const reopened = new Store(path)
   t.after(() => reopened.close())

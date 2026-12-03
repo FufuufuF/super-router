@@ -5,9 +5,12 @@ export type { TaskRepository } from './core/repository.ts'
 export type {
   Task,
   TaskContent,
+  TaskDocumentRef,
   TaskContentPatch,
   TaskPatch,
   NewTask,
   CreateTaskInput,
 } from './core/types.ts'
 export { TaskStore } from './storage/store.ts'
+
+export { defaultDocumentRefs, resolveDocumentPath } from './core/documents.ts'
